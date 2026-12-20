@@ -1,15 +1,15 @@
-# @present-day/sheet-stack
+# @present-day/back-stack
 
-Sheets and drawers that close on Back. While a sheet is open, Back, Android's back button and Safari's edge swipe close it instead of leaving the page.
+Back closes the top overlay instead of leaving the page. While a sheet, drawer, dialog or lightbox is open, Back, Android's back button and Safari's edge swipe close it.
 
 ```sh
-bun add @present-day/sheet-stack
+bun add @present-day/back-stack
 ```
 
-## `@present-day/sheet-stack/history`
+## Usage
 
 ```tsx
-import { useBackClose } from '@present-day/sheet-stack/history'
+import { useBackClose } from '@present-day/back-stack'
 
 function Sheet({ open, onOpenChange }) {
   useBackClose({ open, onClose: () => onOpenChange(false) })
@@ -17,24 +17,39 @@ function Sheet({ open, onOpenChange }) {
 }
 ```
 
-Opening the sheet adds one history entry, a copy of the current URL. Back removes it and calls `onClose`. Closing the sheet any other way removes the entry itself, so the next Back is not swallowed. The router never sees these steps, so a tap that closes a sheet and navigates is not undone.
+Opening the overlay adds one history entry, a copy of the current URL. Back removes it and calls `onClose`. Closing the overlay any other way removes the entry itself, so the next Back is not swallowed. The router never sees these steps, so a tap that closes an overlay and navigates is not undone.
 
 | Option | Type | |
 |---|---|---|
-| `open` | `boolean` | Whether the sheet is open |
-| `onClose` | `() => void` | Called when Back closes the sheet |
-| `enabled` | `boolean` | `false` leaves history alone, for sheets whose open state is already in the URL. Default `true` |
-| `isDirty` | `() => boolean` | When true, Back keeps the sheet open and calls `onDirtyBack` instead |
+| `open` | `boolean` | Whether the overlay is open |
+| `onClose` | `() => void` | Called when Back closes the overlay |
+| `enabled` | `boolean` | `false` leaves history alone, for overlays whose open state is already in the URL. Default `true` |
+| `isDirty` | `() => boolean` | When true, Back keeps the overlay open and calls `onDirtyBack` instead |
 | `onDirtyBack` | `() => void` | Show your discard prompt here |
-| `suppressHistoryBackRef` | `MutableRefObject<boolean>` | Set to `true` before closing a sheet because the app is navigating, so its entry is not removed and the navigation is not undone |
-| `ignoreNextPopstateRef` | `MutableRefObject<boolean>` | Set to `true` before a nested overlay drops its own entry, so this sheet stays open |
+| `suppressHistoryBackRef` | `MutableRefObject<boolean>` | Set to `true` before closing an overlay because the app is navigating, so its entry is not removed and the navigation is not undone |
+| `ignoreNextPopstateRef` | `MutableRefObject<boolean>` | Set to `true` before a nested overlay drops its own entry, so this overlay stays open |
 
-Sheets stack. Each entry records how many sheet entries sit below it (`sheetDepth(history.state)`), and Back closes the top sheet only.
+Overlays stack. Each entry records how many overlay entries sit below it (`backStackDepth(history.state)`), and Back closes the top overlay only.
 
-Entries a sheet leaves behind, such as when a link inside a drawer navigates without closing it, are skipped on the way back and forward. After a reload with a sheet open, the first Back leaves the page rather than landing on the page's own entry.
+Entries an overlay leaves behind, such as when a link inside a drawer navigates without closing it, are skipped on the way back and forward. After a reload with an overlay open, the first Back leaves the page rather than landing on the page's own entry.
 
 Load one copy of the package per app. Its history listener is kept on `window` under a shared key, and a second copy would replace it.
 
+## Development
+
+```bash
+bun run test
+bun run build
+```
+
+## Publishing (maintainers)
+
+Bump `version`, then push a `vX.Y.Z` tag; `publish-npm.yml` runs the checks and publishes with npm trusted publishing (OIDC, no token).
+
+## Made by Present Day
+
+[Present Day](https://present.day) is a small New York studio that designs and builds apps that ship. See what else we've made, or hire us to build yours, at [present.day](https://present.day).
+
 ## License
 
-MIT
+[MIT](./LICENSE) © [Present Day](https://present.day)

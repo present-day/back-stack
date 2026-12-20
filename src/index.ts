@@ -1,36 +1,38 @@
 import { type MutableRefObject, useEffect, useRef } from 'react'
 
 /**
- * Manages browser history so that a back-swipe closes a sheet instead
- * of navigating away from the page.
+ * Manages browser history so that Back closes the top overlay (an overlay,
+ * drawer, dialog or lightbox) instead of navigating away from the page.
  *
  * Pushes a sentinel history entry when `open` becomes true and pops it
- * on close. If the user presses back while the sheet is dirty, calls
+ * on close. If the user presses back while the overlay is dirty, calls
  * `onDirtyBack` so the consumer can show a discard dialog.
  *
- * When closing the sheet after `router.push` (or similar), set
+ * When closing the overlay after `router.push` (or similar), set
  * `suppressHistoryBackRef.current = true` before closing so we do not call
  * `history.back()`, which would undo the in-app navigation. The same flag
- * holds if the sheet unmounts instead of closing, as when signing out
+ * holds if the overlay unmounts instead of closing, as when signing out
  * removes it while the navigation is still loading.
  *
- * Sheets whose open state already lives in the URL (a nuqs sheet stack) pass
+ * Overlays whose open state already lives in the URL (a nuqs sheet stack) pass
  * `enabled: false`: the URL push is their back entry, and a sentinel pushed
  * here would copy the URL before nuqs writes it, so nuqs reads the stale URL
- * back and closes the sheet it just opened.
+ * back and closes the overlay it just opened.
  *
- * Stacked overlays: each sentinel records how many sheet entries sit below
- * it, and a sheet closes only when the back step lands below its own entry.
+ * Stacked overlays: each sentinel records how many overlay entries sit below
+ * it, and an overlay closes only when the back step lands below its own entry.
  * Closing a photo viewer over a scan sheet over a gallery pops the viewer's
- * entry alone, so the sheets underneath stay open.
+ * entry alone, so the overlays underneath stay open.
  *
- * A sheet that unmounts while open drops its entry too, unless the page has
+ * An overlay that unmounts while open drops its entry too, unless the page has
  * already navigated past it. That entry then stays in the middle of history
  * (a drawer link that navigates without closing the drawer), so a back or
- * forward step that lands on an entry no open sheet owns keeps going in the
+ * forward step that lands on an entry no open overlay owns keeps going in the
  * same direction, out of the router's sight.
  */
-export const SHEET_DEPTH_KEY = '__sheetBackCloseDepth'
+// The values keep the key names from Cue Quest, where this hook started, so
+// entries already in someone's history still match after an upgrade.
+export const DEPTH_KEY = '__sheetBackCloseDepth'
 const SENTINEL_KEY = '__sheetBackClose'
 const OWN_POP_TIMEOUT_MS = 1000
 const pendingOwnPops = new Set<() => void>()
@@ -48,21 +50,21 @@ function markPushed(
 
 function isOwnSentinel(depth: number): boolean {
   const state = window.history.state as Record<string, unknown> | null
-  return state?.[SENTINEL_KEY] === true && sheetDepth(state) === depth
+  return state?.[SENTINEL_KEY] === true && backStackDepth(state) === depth
 }
 
 /**
- * Steps back off a sheet's entry without the app router seeing that step.
+ * Steps back off an overlay's entry without the app router seeing that step.
  * The entry is a copy of the page's URL, so the router has nothing to restore;
  * if it saw the pop it would restore anyway, and that cancels a navigation the
  * same tap started (a row in a drawer that closes the drawer and opens a
- * profile). Sheet listeners are capturing and registered earlier, so they
+ * profile). Overlay listeners are capturing and registered earlier, so they
  * still see the step and their depth checks still run.
  */
 function popOwnEntry(depth: number) {
   const href = window.location.href
   const onPop = (event: PopStateEvent) => {
-    if (sheetDepth(event.state) !== depth - 1) return
+    if (backStackDepth(event.state) !== depth - 1) return
     release()
     if (window.location.href === href) event.stopImmediatePropagation()
   }
@@ -83,7 +85,7 @@ function pushSentinel(depth: number) {
   skipFromHref = null
   loadedOnto = null
   window.history.pushState(
-    { [SENTINEL_KEY]: true, [SHEET_DEPTH_KEY]: depth },
+    { [SENTINEL_KEY]: true, [DEPTH_KEY]: depth },
     '',
     window.location.href,
   )
@@ -94,9 +96,9 @@ let lastEntry = { href: '', depth: 0 }
 let skipFromHref: string | null = null
 
 /**
- * The sheet entries the document loaded onto, as after a reload with a sheet
- * open. No sheet is open to own them, so a Back from one of them would only
- * land on the page itself and look like it did nothing. Cleared once a sheet
+ * The overlay entries the document loaded onto, as after a reload with an overlay
+ * open. No overlay is open to own them, so a Back from one of them would only
+ * land on the page itself and look like it did nothing. Cleared once an overlay
  * opens or the person is elsewhere.
  */
 let loadedOnto: { href: string; depth: number } | null = null
@@ -115,7 +117,7 @@ function leave(href: string) {
 }
 
 /**
- * Runs before every sheet's listener, since it is registered when the module
+ * Runs before every overlay's listener, since it is registered when the module
  * loads. Going forward means the step left this same page at a lower depth;
  * anything else, such as coming back from the page a drawer link opened, is
  * a step back. A forward step with nothing ahead steps back to where it came
@@ -123,7 +125,7 @@ function leave(href: string) {
  */
 function skipStrayEntry(event: PopStateEvent) {
   const href = window.location.href
-  const depth = sheetDepth(event.state)
+  const depth = backStackDepth(event.state)
   const from = lastEntry
   lastEntry = { href, depth }
 
@@ -175,7 +177,7 @@ function canGoForward(): boolean | undefined {
     ?.canGoForward
 }
 
-const LISTENER_KEY = Symbol.for('present-day.sheet-stack.history')
+const LISTENER_KEY = Symbol.for('present-day.back-stack')
 
 /** Replaces the listener from an earlier copy of this module (hot reload). */
 function installSkipStrayEntry() {
@@ -186,7 +188,7 @@ function installSkipStrayEntry() {
   holder[LISTENER_KEY] = skipStrayEntry as EventListener
   lastEntry = {
     href: window.location.href,
-    depth: sheetDepth(window.history.state),
+    depth: backStackDepth(window.history.state),
   }
   loadedOnto = lastEntry.depth > 0 ? { ...lastEntry } : null
   leavingHref = null
@@ -195,9 +197,9 @@ function installSkipStrayEntry() {
 
 installSkipStrayEntry()
 
-/** How many sheet sentinels are stacked at the given history entry. */
-export function sheetDepth(state: unknown): number {
-  const depth = (state as Record<string, unknown> | null)?.[SHEET_DEPTH_KEY]
+/** How many overlay entries are stacked at the given history entry. */
+export function backStackDepth(state: unknown): number {
+  const depth = (state as Record<string, unknown> | null)?.[DEPTH_KEY]
   return typeof depth === 'number' ? depth : 0
 }
 
@@ -218,10 +220,10 @@ export function useBackClose({
   onDirtyBack?: () => void
   suppressHistoryBackRef?: MutableRefObject<boolean>
   /**
-   * When a nested overlay (also using `useSheetBackClose`) closes, it calls
+   * When a nested overlay (also using `useBackClose`) closes, it calls
    * `history.back()` to drop its sentinel entry after its own `popstate`
-   * listener is torn down — so only this sheet’s listener sees that event.
-   * Set to true immediately before dismissing the child so this sheet ignores
+   * listener is torn down — so only this overlay’s listener sees that event.
+   * Set to true immediately before dismissing the child so this overlay ignores
    * that one `popstate` and stays open.
    */
   ignoreNextPopstateRef?: MutableRefObject<boolean>
@@ -229,7 +231,7 @@ export function useBackClose({
   const active = open && enabled
   const historyPushedRef = useRef(false)
   const closingFromPopstateRef = useRef(false)
-  // Depth of this sheet's own sentinel entry; see sheetDepth.
+  // Depth of this overlay's own sentinel entry; see backStackDepth.
   const depthRef = useRef(0)
   const pendingUnmountPopRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -249,7 +251,7 @@ export function useBackClose({
 
   useEffect(() => {
     if (active && !historyPushedRef.current) {
-      depthRef.current = sheetDepth(window.history.state) + 1
+      depthRef.current = backStackDepth(window.history.state) + 1
       pushSentinel(depthRef.current)
       markPushed(historyPushedRef, depthRef.current, true)
     }
@@ -285,7 +287,7 @@ export function useBackClose({
         pendingUnmountPopRef.current = null
         if (!historyPushedRef.current) return
         markPushed(historyPushedRef, depthRef.current, false)
-        // A navigation the sheet started may still be loading, so the URL has
+        // A navigation the overlay started may still be loading, so the URL has
         // not moved yet; stepping back now would cancel it.
         const suppress = suppressRefRef.current
         if (suppress?.current) {
@@ -307,8 +309,8 @@ export function useBackClose({
       }
 
       if (!historyPushedRef.current) return
-      // A sheet stacked above this one dropped its entry; ours is still here.
-      if (sheetDepth(event.state) >= depthRef.current) return
+      // A overlay stacked above this one dropped its entry; ours is still here.
+      if (backStackDepth(event.state) >= depthRef.current) return
       markPushed(historyPushedRef, depthRef.current, false)
 
       if (isDirtyRef.current?.()) {
