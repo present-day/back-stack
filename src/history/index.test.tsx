@@ -1,0 +1,354 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { type MutableRefObject, useState } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { useBackClose } from './index'
+
+const settle = () => act(() => new Promise((r) => setTimeout(r, 20)))
+
+function Sheet({
+  name,
+  open,
+  onClose,
+  suppressHistoryBackRef,
+}: {
+  name: string
+  open: boolean
+  onClose: () => void
+  suppressHistoryBackRef?: MutableRefObject<boolean>
+}) {
+  useBackClose({ open, onClose, suppressHistoryBackRef })
+  return open ? (
+    <div>
+      <span>{name} sheet</span>
+      <button type="button" onClick={onClose}>
+        close {name}
+      </button>
+    </div>
+  ) : null
+}
+
+function Harness() {
+  const [outer, setOuter] = useState(false)
+  const [inner, setInner] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setOuter(true)}>
+        open outer
+      </button>
+      <button type="button" onClick={() => setInner(true)}>
+        open inner
+      </button>
+      <Sheet name="outer" open={outer} onClose={() => setOuter(false)} />
+      <Sheet name="inner" open={inner} onClose={() => setInner(false)} />
+    </>
+  )
+}
+
+describe('useBackClose', () => {
+  it('back closes the sheet and stays on the page', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    expect(screen.getByText('outer sheet')).toBeTruthy()
+
+    window.history.back()
+    await settle()
+
+    expect(screen.queryByText('outer sheet')).toBeNull()
+    expect(window.location.pathname).toBe('/venue')
+  })
+
+  it('closing with the X drops its entry so the next back is not swallowed', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    fireEvent.click(screen.getByText('close outer'))
+    await settle()
+
+    expect(screen.queryByText('outer sheet')).toBeNull()
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+    // The sentinel was popped: reopening and going back closes in one step.
+    fireEvent.click(screen.getByText('open outer'))
+    window.history.back()
+    await settle()
+    expect(screen.queryByText('outer sheet')).toBeNull()
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+  })
+
+  it('nested sheets close one at a time, top first', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    fireEvent.click(screen.getByText('open inner'))
+
+    window.history.back()
+    await settle()
+    expect(screen.queryByText('inner sheet')).toBeNull()
+    expect(screen.getByText('outer sheet')).toBeTruthy()
+
+    window.history.back()
+    await settle()
+    expect(screen.queryByText('outer sheet')).toBeNull()
+    expect(window.location.pathname).toBe('/venue')
+  })
+})
+
+function OptionalSheet({
+  suppressHistoryBackRef,
+}: {
+  suppressHistoryBackRef?: MutableRefObject<boolean>
+}) {
+  const [mounted, setMounted] = useState(true)
+  return (
+    <>
+      <button type="button" onClick={() => setMounted(false)}>
+        unmount
+      </button>
+      {mounted && (
+        <Sheet
+          name="optional"
+          open
+          onClose={() => {}}
+          suppressHistoryBackRef={suppressHistoryBackRef}
+        />
+      )}
+    </>
+  )
+}
+
+describe('useBackClose and the page under the sheet', () => {
+  // Stands in for the app router's own popstate listener: on a pop it
+  // restores the entry it lands on, which cancels a navigation in flight.
+  function watchRouterPops() {
+    const pops: string[] = []
+    const onPop = () => pops.push(window.location.pathname)
+    window.addEventListener('popstate', onPop)
+    return { pops, stop: () => window.removeEventListener('popstate', onPop) }
+  }
+
+  it('keeps its own entry pop from the router, so a tap that closes the sheet and navigates is not undone', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const router = watchRouterPops()
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    fireEvent.click(screen.getByText('close outer'))
+    await settle()
+
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+    expect(router.pops).toEqual([])
+    router.stop()
+  })
+
+  it('still lets the router see a back that closes the sheet', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const router = watchRouterPops()
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    window.history.back()
+    await settle()
+
+    expect(screen.queryByText('outer sheet')).toBeNull()
+    expect(router.pops).toEqual(['/venue'])
+    router.stop()
+  })
+
+  it('drops its entry when the sheet unmounts while open, so the next back navigates', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<OptionalSheet />)
+    expect(window.history.state?.__sheetBackClose).toBe(true)
+
+    fireEvent.click(screen.getByText('unmount'))
+    await settle()
+
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+  })
+
+  it('leaves history alone when it unmounts because the page navigated away', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<OptionalSheet />)
+    window.history.pushState({ page: 'next' }, '', '/next')
+
+    fireEvent.click(screen.getByText('unmount'))
+    await settle()
+
+    expect(window.location.pathname).toBe('/next')
+  })
+
+  it('keeps its entry when it unmounts while the navigation it started is still loading', async () => {
+    window.history.replaceState(null, '', '/messages')
+    const router = watchRouterPops()
+    const navigating = { current: false }
+    render(<OptionalSheet suppressHistoryBackRef={navigating} />)
+
+    navigating.current = true
+    fireEvent.click(screen.getByText('unmount'))
+    await settle()
+
+    expect(window.history.state?.__sheetBackClose).toBe(true)
+    expect(router.pops).toEqual([])
+    router.stop()
+  })
+
+  function leaveSheetsBehind(sheets: number) {
+    window.history.replaceState(null, '', '/venue')
+    const names = Array.from({ length: sheets }, (_, i) => `left ${i}`)
+    const view = render(
+      names.map((name) => (
+        <Sheet key={name} name={name} open onClose={() => {}} />
+      )),
+    )
+    window.history.pushState({ page: 'profile' }, '', '/profile')
+    view.unmount()
+    return settle()
+  }
+
+  it('skips the entry a drawer left when its link navigated, so one back returns to the page', async () => {
+    await leaveSheetsBehind(1)
+    const router = watchRouterPops()
+
+    window.history.back()
+    await settle()
+
+    expect(window.location.pathname).toBe('/venue')
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+    expect(router.pops).toEqual(['/venue'])
+    router.stop()
+  })
+
+  it('skips every entry stacked drawers left, and stops at the page', async () => {
+    await leaveSheetsBehind(2)
+    const router = watchRouterPops()
+
+    window.history.back()
+    await settle()
+    await settle()
+
+    expect(window.location.pathname).toBe('/venue')
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+    expect(router.pops).toEqual(['/venue'])
+    router.stop()
+  })
+
+  it('skips a left entry going forward too, back to the page the link opened', async () => {
+    await leaveSheetsBehind(1)
+    window.history.back()
+    await settle()
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+
+    window.history.forward()
+    await settle()
+
+    expect(window.location.pathname).toBe('/profile')
+  })
+
+  it('steps back off an entry no sheet owns when the browser says nothing is ahead', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    window.history.back()
+    await settle()
+    Object.defineProperty(window, 'navigation', {
+      configurable: true,
+      value: { canGoForward: false },
+    })
+
+    window.history.forward()
+    await settle()
+    Reflect.deleteProperty(window, 'navigation')
+
+    expect(window.location.pathname).toBe('/venue')
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+  })
+
+  it('stays on an entry no sheet owns when nothing is ahead and the browser cannot tell', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    window.history.back()
+    await settle()
+    const pops = watchRouterPops()
+
+    window.history.forward()
+    await settle()
+
+    expect(window.history.state?.__sheetBackClose).toBe(true)
+    expect(pops.pops).toEqual(['/venue'])
+    pops.stop()
+  })
+
+  it('leaves an entry alone while the sheet that owns it is open', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    fireEvent.click(screen.getByText('open inner'))
+
+    window.history.back()
+    await settle()
+
+    expect(screen.getByText('outer sheet')).toBeTruthy()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+  })
+  // A reload while a sheet is open lands the new document on that sheet's
+  // entry, with no sheet open to own it.
+  async function reloadOnLeftEntries(sheets: number) {
+    window.history.replaceState(null, '', '/home')
+    window.history.pushState(null, '', '/venue')
+    for (let depth = 1; depth <= sheets; depth++) {
+      window.history.pushState(
+        { __sheetBackClose: true, __sheetBackCloseDepth: depth },
+        '',
+        '/venue',
+      )
+    }
+    vi.resetModules()
+    await import('./index')
+  }
+
+  it('after a reload with a sheet open, one back leaves the page', async () => {
+    await reloadOnLeftEntries(1)
+    const router = watchRouterPops()
+
+    window.history.back()
+    await settle()
+    await settle()
+
+    expect(window.location.pathname).toBe('/home')
+    expect(router.pops).toEqual(['/home'])
+    router.stop()
+  })
+
+  it('after a reload with stacked sheets open, one back still leaves the page', async () => {
+    await reloadOnLeftEntries(2)
+    const router = watchRouterPops()
+
+    window.history.back()
+    for (let i = 0; i < 4; i++) await settle()
+
+    expect(window.location.pathname).toBe('/home')
+    expect(router.pops).toEqual(['/home'])
+    router.stop()
+  })
+  it('after a reload, back still only closes a sheet opened since', async () => {
+    await reloadOnLeftEntries(1)
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+
+    window.history.back()
+    await settle()
+
+    expect(screen.queryByText('outer sheet')).toBeNull()
+    expect(window.location.pathname).toBe('/venue')
+  })
+
+  it('after a reload, back from an entry another overlay pushed stays on the page', async () => {
+    await reloadOnLeftEntries(1)
+    // As the age prompt does: its own entry, one above the sheets'.
+    window.history.pushState({ __sheetBackCloseDepth: 2 }, '', '/venue')
+
+    window.history.back()
+    for (let i = 0; i < 4; i++) await settle()
+
+    expect(window.location.pathname).toBe('/venue')
+  })
+})

@@ -1,0 +1,72 @@
+{
+  "name": "@present-day/sheet-stack",
+  "version": "0.1.0",
+  "description": "Sheets that close on Back. Keeps browser history in step with the sheets and pages a React app has open, so Back, Android's back and Safari's edge swipe close the top one instead of leaving the page.",
+  "type": "module",
+  "exports": {
+    "./history": {
+      "import": {
+        "types": "./dist/history.d.ts",
+        "default": "./dist/history.js"
+      },
+      "require": {
+        "types": "./dist/history.d.cts",
+        "default": "./dist/history.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": [
+    "./dist/history.*"
+  ],
+  "packageManager": "bun@1.4.5",
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "prepublishOnly": "bun run build",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "react",
+    "sheet",
+    "drawer",
+    "history",
+    "back-button",
+    "popstate"
+  ],
+  "author": "Present Day",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/present-day/sheet-stack.git"
+  },
+  "bugs": {
+    "url": "https://github.com/present-day/sheet-stack/issues"
+  },
+  "homepage": "https://github.com/present-day/sheet-stack#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.14",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "26.6.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "jsdom": "30.1.2",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "tsup": "8.5.1",
+    "typescript": "6.0.3",
+    "vitest": "4.1.11"
+  }
+}

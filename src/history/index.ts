@@ -1,0 +1,328 @@
+import { type MutableRefObject, useEffect, useRef } from 'react'
+
+/**
+ * Manages browser history so that a back-swipe closes a sheet instead
+ * of navigating away from the page.
+ *
+ * Pushes a sentinel history entry when `open` becomes true and pops it
+ * on close. If the user presses back while the sheet is dirty, calls
+ * `onDirtyBack` so the consumer can show a discard dialog.
+ *
+ * When closing the sheet after `router.push` (or similar), set
+ * `suppressHistoryBackRef.current = true` before closing so we do not call
+ * `history.back()`, which would undo the in-app navigation. The same flag
+ * holds if the sheet unmounts instead of closing, as when signing out
+ * removes it while the navigation is still loading.
+ *
+ * Sheets whose open state already lives in the URL (a nuqs sheet stack) pass
+ * `enabled: false`: the URL push is their back entry, and a sentinel pushed
+ * here would copy the URL before nuqs writes it, so nuqs reads the stale URL
+ * back and closes the sheet it just opened.
+ *
+ * Stacked overlays: each sentinel records how many sheet entries sit below
+ * it, and a sheet closes only when the back step lands below its own entry.
+ * Closing a photo viewer over a scan sheet over a gallery pops the viewer's
+ * entry alone, so the sheets underneath stay open.
+ *
+ * A sheet that unmounts while open drops its entry too, unless the page has
+ * already navigated past it. That entry then stays in the middle of history
+ * (a drawer link that navigates without closing the drawer), so a back or
+ * forward step that lands on an entry no open sheet owns keeps going in the
+ * same direction, out of the router's sight.
+ */
+export const SHEET_DEPTH_KEY = '__sheetBackCloseDepth'
+const SENTINEL_KEY = '__sheetBackClose'
+const OWN_POP_TIMEOUT_MS = 1000
+const pendingOwnPops = new Set<() => void>()
+const ownedDepths = new Map<object, number>()
+
+function markPushed(
+  pushedRef: MutableRefObject<boolean>,
+  depth: number,
+  pushed: boolean,
+) {
+  pushedRef.current = pushed
+  if (pushed) ownedDepths.set(pushedRef, depth)
+  else ownedDepths.delete(pushedRef)
+}
+
+function isOwnSentinel(depth: number): boolean {
+  const state = window.history.state as Record<string, unknown> | null
+  return state?.[SENTINEL_KEY] === true && sheetDepth(state) === depth
+}
+
+/**
+ * Steps back off a sheet's entry without the app router seeing that step.
+ * The entry is a copy of the page's URL, so the router has nothing to restore;
+ * if it saw the pop it would restore anyway, and that cancels a navigation the
+ * same tap started (a row in a drawer that closes the drawer and opens a
+ * profile). Sheet listeners are capturing and registered earlier, so they
+ * still see the step and their depth checks still run.
+ */
+function popOwnEntry(depth: number) {
+  const href = window.location.href
+  const onPop = (event: PopStateEvent) => {
+    if (sheetDepth(event.state) !== depth - 1) return
+    release()
+    if (window.location.href === href) event.stopImmediatePropagation()
+  }
+  const timer = window.setTimeout(() => release(), OWN_POP_TIMEOUT_MS)
+  const release = () => {
+    window.clearTimeout(timer)
+    window.removeEventListener('popstate', onPop, true)
+    pendingOwnPops.delete(release)
+  }
+  pendingOwnPops.add(release)
+  window.addEventListener('popstate', onPop, true)
+  window.history.back()
+}
+
+/** A new entry means any step back still waited on has landed or never will. */
+function pushSentinel(depth: number) {
+  for (const release of pendingOwnPops) release()
+  skipFromHref = null
+  loadedOnto = null
+  window.history.pushState(
+    { [SENTINEL_KEY]: true, [SHEET_DEPTH_KEY]: depth },
+    '',
+    window.location.href,
+  )
+  lastEntry = { href: window.location.href, depth }
+}
+
+let lastEntry = { href: '', depth: 0 }
+let skipFromHref: string | null = null
+
+/**
+ * The sheet entries the document loaded onto, as after a reload with a sheet
+ * open. No sheet is open to own them, so a Back from one of them would only
+ * land on the page itself and look like it did nothing. Cleared once a sheet
+ * opens or the person is elsewhere.
+ */
+let loadedOnto: { href: string; depth: number } | null = null
+/** Set while stepping back past this page's entries to leave it. */
+let leavingHref: string | null = null
+let leavingTimer: ReturnType<typeof setTimeout> | undefined
+
+function leave(href: string) {
+  leavingHref = href
+  clearTimeout(leavingTimer)
+  // With nothing before the page, back() does nothing and no pop arrives.
+  leavingTimer = setTimeout(() => {
+    leavingHref = null
+  }, OWN_POP_TIMEOUT_MS)
+  window.history.back()
+}
+
+/**
+ * Runs before every sheet's listener, since it is registered when the module
+ * loads. Going forward means the step left this same page at a lower depth;
+ * anything else, such as coming back from the page a drawer link opened, is
+ * a step back. A forward step with nothing ahead steps back to where it came
+ * from, or stays on the entry where the browser can't tell.
+ */
+function skipStrayEntry(event: PopStateEvent) {
+  const href = window.location.href
+  const depth = sheetDepth(event.state)
+  const from = lastEntry
+  lastEntry = { href, depth }
+
+  if (leavingHref !== null) {
+    if (href === leavingHref) {
+      event.stopImmediatePropagation()
+      leave(href)
+      return
+    }
+    leavingHref = null
+    clearTimeout(leavingTimer)
+    return
+  }
+
+  const personStepped = skipFromHref === null && pendingOwnPops.size === 0
+  if (
+    personStepped &&
+    loadedOnto !== null &&
+    loadedOnto.href === href &&
+    from.href === href &&
+    from.depth <= loadedOnto.depth &&
+    depth < from.depth
+  ) {
+    loadedOnto = null
+    event.stopImmediatePropagation()
+    leave(href)
+    return
+  }
+  if (loadedOnto !== null && href !== loadedOnto.href) loadedOnto = null
+
+  if (skipFromHref !== null) {
+    const skippedOnSamePage = skipFromHref === href
+    skipFromHref = null
+    if (skippedOnSamePage) event.stopImmediatePropagation()
+  }
+
+  if (depth === 0 || pendingOwnPops.size > 0) return
+  for (const owned of ownedDepths.values()) if (owned === depth) return
+
+  skipFromHref = href
+  const forward = from.href === href && from.depth < depth
+  if (forward && canGoForward() !== false) window.history.forward()
+  else window.history.back()
+}
+
+/** Undefined where the Navigation API is missing (jsdom, older browsers). */
+function canGoForward(): boolean | undefined {
+  return (window as { navigation?: { canGoForward?: boolean } }).navigation
+    ?.canGoForward
+}
+
+const LISTENER_KEY = Symbol.for('present-day.sheet-stack.history')
+
+/** Replaces the listener from an earlier copy of this module (hot reload). */
+function installSkipStrayEntry() {
+  if (typeof window === 'undefined') return
+  const holder = window as unknown as Record<symbol, EventListener | undefined>
+  const previous = holder[LISTENER_KEY]
+  if (previous) window.removeEventListener('popstate', previous, true)
+  holder[LISTENER_KEY] = skipStrayEntry as EventListener
+  lastEntry = {
+    href: window.location.href,
+    depth: sheetDepth(window.history.state),
+  }
+  loadedOnto = lastEntry.depth > 0 ? { ...lastEntry } : null
+  leavingHref = null
+  window.addEventListener('popstate', skipStrayEntry, true)
+}
+
+installSkipStrayEntry()
+
+/** How many sheet sentinels are stacked at the given history entry. */
+export function sheetDepth(state: unknown): number {
+  const depth = (state as Record<string, unknown> | null)?.[SHEET_DEPTH_KEY]
+  return typeof depth === 'number' ? depth : 0
+}
+
+export function useBackClose({
+  open,
+  onClose,
+  isDirty,
+  onDirtyBack,
+  suppressHistoryBackRef,
+  ignoreNextPopstateRef,
+  enabled = true,
+}: {
+  open: boolean
+  /** False leaves history alone entirely (see above). Defaults to true. */
+  enabled?: boolean
+  onClose: () => void
+  isDirty?: () => boolean
+  onDirtyBack?: () => void
+  suppressHistoryBackRef?: MutableRefObject<boolean>
+  /**
+   * When a nested overlay (also using `useSheetBackClose`) closes, it calls
+   * `history.back()` to drop its sentinel entry after its own `popstate`
+   * listener is torn down — so only this sheet’s listener sees that event.
+   * Set to true immediately before dismissing the child so this sheet ignores
+   * that one `popstate` and stays open.
+   */
+  ignoreNextPopstateRef?: MutableRefObject<boolean>
+}): void {
+  const active = open && enabled
+  const historyPushedRef = useRef(false)
+  const closingFromPopstateRef = useRef(false)
+  // Depth of this sheet's own sentinel entry; see sheetDepth.
+  const depthRef = useRef(0)
+  const pendingUnmountPopRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  )
+
+  const isDirtyRef = useRef(isDirty)
+  isDirtyRef.current = isDirty
+
+  const onDirtyBackRef = useRef(onDirtyBack)
+  onDirtyBackRef.current = onDirtyBack
+
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
+  const suppressRefRef = useRef(suppressHistoryBackRef)
+  suppressRefRef.current = suppressHistoryBackRef
+
+  useEffect(() => {
+    if (active && !historyPushedRef.current) {
+      depthRef.current = sheetDepth(window.history.state) + 1
+      pushSentinel(depthRef.current)
+      markPushed(historyPushedRef, depthRef.current, true)
+    }
+
+    if (
+      !active &&
+      historyPushedRef.current &&
+      !closingFromPopstateRef.current
+    ) {
+      if (suppressHistoryBackRef?.current) {
+        suppressHistoryBackRef.current = false
+        markPushed(historyPushedRef, depthRef.current, false)
+      } else {
+        markPushed(historyPushedRef, depthRef.current, false)
+        popOwnEntry(depthRef.current)
+      }
+    }
+
+    closingFromPopstateRef.current = false
+  }, [active, suppressHistoryBackRef])
+
+  // Deferred so React's StrictMode remount, which keeps the refs, finds the
+  // entry still there instead of stepping back and pushing again.
+  useEffect(() => {
+    if (pendingUnmountPopRef.current) {
+      clearTimeout(pendingUnmountPopRef.current)
+      pendingUnmountPopRef.current = null
+    }
+    return () => {
+      if (!historyPushedRef.current) return
+      const depth = depthRef.current
+      pendingUnmountPopRef.current = setTimeout(() => {
+        pendingUnmountPopRef.current = null
+        if (!historyPushedRef.current) return
+        markPushed(historyPushedRef, depthRef.current, false)
+        // A navigation the sheet started may still be loading, so the URL has
+        // not moved yet; stepping back now would cancel it.
+        const suppress = suppressRefRef.current
+        if (suppress?.current) {
+          suppress.current = false
+          return
+        }
+        if (isOwnSentinel(depth)) popOwnEntry(depth)
+      }, 0)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!active) return
+
+    const onPopState = (event: PopStateEvent) => {
+      if (ignoreNextPopstateRef?.current) {
+        ignoreNextPopstateRef.current = false
+        return
+      }
+
+      if (!historyPushedRef.current) return
+      // A sheet stacked above this one dropped its entry; ours is still here.
+      if (sheetDepth(event.state) >= depthRef.current) return
+      markPushed(historyPushedRef, depthRef.current, false)
+
+      if (isDirtyRef.current?.()) {
+        pushSentinel(depthRef.current)
+        markPushed(historyPushedRef, depthRef.current, true)
+        onDirtyBackRef.current?.()
+        return
+      }
+
+      closingFromPopstateRef.current = true
+      onCloseRef.current()
+    }
+
+    window.addEventListener('popstate', onPopState, true)
+    return () => window.removeEventListener('popstate', onPopState, true)
+  }, [active, ignoreNextPopstateRef])
+}
