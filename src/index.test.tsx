@@ -164,6 +164,50 @@ describe('useBackClose and the page under the sheet', () => {
     expect(window.history.state?.__sheetBackClose).toBeUndefined()
   })
 
+  it('drops every entry when stacked sheets unmount together, so the next back navigates', async () => {
+    window.history.replaceState(null, '', '/venue')
+    function StackedPair() {
+      const [shown, setShown] = useState(true)
+      return (
+        <>
+          <button type="button" onClick={() => setShown(false)}>
+            unmount both
+          </button>
+          {shown && <Sheet name="outer" open onClose={() => {}} />}
+          {shown && <Sheet name="inner" open onClose={() => {}} />}
+        </>
+      )
+    }
+    render(<StackedPair />)
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+
+    fireEvent.click(screen.getByText('unmount both'))
+    await settle()
+
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+  })
+
+  it('keeps its entry when only the sheet below it unmounts', async () => {
+    window.history.replaceState(null, '', '/venue')
+    function LowerGoes() {
+      const [lower, setLower] = useState(true)
+      return (
+        <>
+          <button type="button" onClick={() => setLower(false)}>
+            unmount lower
+          </button>
+          {lower && <Sheet name="outer" open onClose={() => {}} />}
+          <Sheet name="inner" open onClose={() => {}} />
+        </>
+      )
+    }
+    render(<LowerGoes />)
+    fireEvent.click(screen.getByText('unmount lower'))
+    await settle()
+
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+  })
+
   it('leaves history alone when it unmounts because the page navigated away', async () => {
     window.history.replaceState(null, '', '/venue')
     render(<OptionalSheet />)

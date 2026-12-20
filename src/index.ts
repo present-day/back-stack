@@ -48,11 +48,6 @@ function markPushed(
   else ownedDepths.delete(pushedRef)
 }
 
-function isOwnSentinel(depth: number): boolean {
-  const state = window.history.state as Record<string, unknown> | null
-  return state?.[SENTINEL_KEY] === true && backStackDepth(state) === depth
-}
-
 /**
  * Steps back off an overlay's entry without the app router seeing that step.
  * The entry is a copy of the page's URL, so the router has nothing to restore;
@@ -61,10 +56,10 @@ function isOwnSentinel(depth: number): boolean {
  * profile). Overlay listeners are capturing and registered earlier, so they
  * still see the step and their depth checks still run.
  */
-function popOwnEntry(depth: number) {
+function popOwnEntry(depth: number, count = 1) {
   const href = window.location.href
   const onPop = (event: PopStateEvent) => {
-    if (backStackDepth(event.state) !== depth - 1) return
+    if (backStackDepth(event.state) !== depth - count) return
     release()
     if (window.location.href === href) event.stopImmediatePropagation()
   }
@@ -76,7 +71,30 @@ function popOwnEntry(depth: number) {
   }
   pendingOwnPops.add(release)
   window.addEventListener('popstate', onPop, true)
-  window.history.back()
+  window.history.go(-count)
+}
+
+const unmountedDepths = new Set<number>()
+
+/**
+ * Overlays that unmount in the same render pop their entries in one step. Each
+ * checking history on its own would miss its entry while the step back from
+ * the one above it is still pending.
+ */
+function popUnmountedEntries() {
+  const state = window.history.state as Record<string, unknown> | null
+  const top = backStackDepth(state)
+  let count = 0
+  if (state?.[SENTINEL_KEY] === true) {
+    while (unmountedDepths.has(top - count)) count++
+  }
+  unmountedDepths.clear()
+  if (count > 0) popOwnEntry(top, count)
+}
+
+function queueUnmountPop(depth: number) {
+  if (unmountedDepths.size === 0) setTimeout(popUnmountedEntries, 0)
+  unmountedDepths.add(depth)
 }
 
 /** A new entry means any step back still waited on has landed or never will. */
@@ -294,7 +312,7 @@ export function useBackClose({
           suppress.current = false
           return
         }
-        if (isOwnSentinel(depth)) popOwnEntry(depth)
+        queueUnmountPop(depth)
       }, 0)
     }
   }, [])
