@@ -1,17 +1,17 @@
 {
-  "name": "@present-day/sheet-stack",
+  "name": "@present-day/back-stack",
   "version": "0.1.0",
-  "description": "Sheets that close on Back. Keeps browser history in step with the sheets and pages a React app has open, so Back, Android's back and Safari's edge swipe close the top one instead of leaving the page.",
+  "description": "Back closes the top overlay. Keeps browser history in step with the sheets, drawers and dialogs a React app has open, so Back, Android's back and Safari's edge swipe close the top one instead of leaving the page.",
   "type": "module",
   "exports": {
-    "./history": {
+    ".": {
       "import": {
-        "types": "./dist/history.d.ts",
-        "default": "./dist/history.js"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "require": {
-        "types": "./dist/history.d.cts",
-        "default": "./dist/history.cjs"
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
       }
     }
   },
@@ -19,7 +19,7 @@
     "dist"
   ],
   "sideEffects": [
-    "./dist/history.*"
+    "./dist/index.*"
   ],
   "packageManager": "bun@1.4.5",
   "scripts": {
@@ -34,22 +34,24 @@
   },
   "keywords": [
     "react",
-    "sheet",
-    "drawer",
     "history",
     "back-button",
-    "popstate"
+    "popstate",
+    "sheet",
+    "drawer",
+    "dialog",
+    "modal"
   ],
   "author": "Present Day",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/present-day/sheet-stack.git"
+    "url": "git+https://github.com/present-day/back-stack.git"
   },
   "bugs": {
-    "url": "https://github.com/present-day/sheet-stack/issues"
+    "url": "https://github.com/present-day/back-stack/issues"
   },
-  "homepage": "https://github.com/present-day/sheet-stack#readme",
+  "homepage": "https://github.com/present-day/back-stack#readme",
   "publishConfig": {
     "access": "public"
   },
@@ -68,5 +70,8 @@
     "tsup": "8.5.1",
     "typescript": "6.0.3",
     "vitest": "4.1.11"
-  }
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts"
 }
