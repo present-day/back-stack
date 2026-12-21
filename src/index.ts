@@ -269,6 +269,7 @@ export function useBackClose({
   // Depth of this overlay's own sentinel entry; see backStackDepth.
   const depthRef = useRef(0)
   const entryRef = useRef('')
+  const entryIndexRef = useRef(-1)
   const pendingUnmountPopRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   )
@@ -289,6 +290,7 @@ export function useBackClose({
     if (active && !historyPushedRef.current) {
       depthRef.current = backStackDepth(window.history.state) + 1
       entryRef.current = pushSentinel(depthRef.current)
+      entryIndexRef.current = currentEntryIndex()
       markPushed(historyPushedRef, depthRef.current, true)
     }
 
@@ -352,6 +354,7 @@ export function useBackClose({
 
       if (isDirtyRef.current?.()) {
         entryRef.current = pushSentinel(depthRef.current)
+        entryIndexRef.current = currentEntryIndex()
         markPushed(historyPushedRef, depthRef.current, true)
         onDirtyBackRef.current?.()
         return
@@ -364,4 +367,51 @@ export function useBackClose({
     window.addEventListener('popstate', onPopState, true)
     return () => window.removeEventListener('popstate', onPopState, true)
   }, [active, ignoreNextPopstateRef])
+
+  // popstate only fires once the browser has already shown the page under the
+  // overlay, and a back swipe has slid it away; asking then brings it back.
+  // Where the browser lets a back be canceled first (Chromium, after the user
+  // has interacted), ask without leaving the entry at all.
+  useEffect(() => {
+    if (!active) return
+    const navigation = navigationApi()
+    if (!navigation) return
+
+    const onNavigate = (event: Event) => {
+      const navigate = event as NavigateEventLike
+      if (
+        navigate.defaultPrevented ||
+        !navigate.cancelable ||
+        !navigate.userInitiated ||
+        navigate.navigationType !== 'traverse' ||
+        navigate.destination.index >= entryIndexRef.current ||
+        !isDirtyRef.current?.()
+      ) {
+        return
+      }
+      navigate.preventDefault()
+      onDirtyBackRef.current?.()
+    }
+
+    navigation.addEventListener('navigate', onNavigate)
+    return () => navigation.removeEventListener('navigate', onNavigate)
+  }, [active])
+}
+
+type NavigateEventLike = Event & {
+  navigationType: string
+  userInitiated: boolean
+  destination: { index: number }
+}
+
+type NavigationLike = EventTarget & {
+  currentEntry: { index: number } | null
+}
+
+function navigationApi(): NavigationLike | undefined {
+  return (window as { navigation?: NavigationLike }).navigation
+}
+
+function currentEntryIndex() {
+  return navigationApi()?.currentEntry?.index ?? -1
 }

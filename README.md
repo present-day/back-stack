@@ -29,6 +29,8 @@ Opening the overlay adds one history entry, a copy of the current URL. Back remo
 | `suppressHistoryBackRef` | `MutableRefObject<boolean>` | Set to `true` before closing an overlay because the app is navigating, so its entry is not removed and the navigation is not undone |
 | `ignoreNextPopstateRef` | `MutableRefObject<boolean>` | Set to `true` before a nested overlay drops its own entry, so this overlay stays open |
 
+With unsaved changes, browsers that let a page cancel the user's Back (Chromium's Navigation API, once the user has interacted) cancel it before anything moves, so a back swipe doesn't slide the overlay away just for the prompt to bring it back. Elsewhere, Back steps off the entry, which is put back before `onDirtyBack` runs.
+
 Overlays stack. Each entry records how many overlay entries sit below it (`backStackDepth(history.state)`), and Back closes the top overlay only.
 
 Entries an overlay leaves behind, such as when a link inside a drawer navigates without closing it, are skipped on the way back and forward. After a reload with an overlay open, the first Back leaves the page rather than landing on the page's own entry.
