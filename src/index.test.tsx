@@ -164,6 +164,21 @@ describe('useBackClose and the page under the sheet', () => {
     expect(window.history.state?.__sheetBackClose).toBeUndefined()
   })
 
+  it('steps off a single entry with history.back(), so code watching back() still sees it', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    const back = vi.spyOn(window.history, 'back')
+    const go = vi.spyOn(window.history, 'go')
+    fireEvent.click(screen.getByText('close outer'))
+    await settle()
+
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(go).not.toHaveBeenCalled()
+    back.mockRestore()
+    go.mockRestore()
+  })
+
   it('drops every entry when stacked sheets unmount together, so the next back navigates', async () => {
     window.history.replaceState(null, '', '/venue')
     function StackedPair() {

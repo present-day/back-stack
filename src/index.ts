@@ -71,7 +71,8 @@ function popOwnEntry(depth: number, count = 1) {
   }
   pendingOwnPops.add(release)
   window.addEventListener('popstate', onPop, true)
-  window.history.go(-count)
+  if (count === 1) window.history.back()
+  else window.history.go(-count)
 }
 
 const unmountedDepths = new Set<number>()
