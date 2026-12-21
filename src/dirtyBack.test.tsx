@@ -7,11 +7,37 @@ import { useBackClose } from './index'
 const settle = () => act(() => new Promise((r) => setTimeout(r, 20)))
 
 // jsdom has no Navigation API. This stands in for the part the hook reads: the
-// current entry's index, which pushState moves, and the navigate event.
-let index = 0
+// entry list, which pushState grows, and the navigate event. As in the real
+// API, an entry's index is live, so it follows the list when the browser drops
+// its oldest entry.
+type Entry = { readonly index: number }
+let entries: Entry[] = []
+let current = 0
 const navigation = new EventTarget()
-Object.defineProperty(navigation, 'currentEntry', { get: () => ({ index }) })
+Object.defineProperty(navigation, 'currentEntry', {
+  get: () => entries[current],
+})
 const pushState = window.history.pushState.bind(window.history)
+
+function newEntry(): Entry {
+  const entry: Entry = {
+    get index() {
+      return entries.indexOf(entry)
+    },
+  }
+  return entry
+}
+
+function pushEntry() {
+  entries = [...entries.slice(0, current + 1), newEntry()]
+  current = entries.length - 1
+}
+
+// Chromium keeps 50 entries and drops the oldest on the next push.
+function dropOldest() {
+  entries = entries.slice(1)
+  current -= 1
+}
 
 function navigate({
   to,
@@ -60,9 +86,10 @@ function Form({
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/venue')
-  index = 0
+  entries = [newEntry()]
+  current = 0
   vi.spyOn(window.history, 'pushState').mockImplementation((...args) => {
-    index += 1
+    pushEntry()
     pushState(...args)
   })
   Object.defineProperty(window, 'navigation', {
@@ -83,7 +110,7 @@ describe('useBackClose with unsaved changes', () => {
     fireEvent.click(screen.getByText('open'))
     const pushes = vi.mocked(window.history.pushState).mock.calls.length
 
-    const event = navigate({ to: index - 1 })
+    const event = navigate({ to: current - 1 })
     await settle()
 
     expect(event.defaultPrevented).toBe(true)
@@ -97,7 +124,7 @@ describe('useBackClose with unsaved changes', () => {
     render(<Form dirty={false} onDirtyBack={onDirtyBack} />)
     fireEvent.click(screen.getByText('open'))
 
-    const event = navigate({ to: index - 1 })
+    const event = navigate({ to: current - 1 })
 
     expect(event.defaultPrevented).toBe(false)
     expect(onDirtyBack).not.toHaveBeenCalled()
@@ -108,7 +135,7 @@ describe('useBackClose with unsaved changes', () => {
     render(<Form dirty onDirtyBack={onDirtyBack} />)
     fireEvent.click(screen.getByText('open'))
 
-    const event = navigate({ to: index - 1, userInitiated: false })
+    const event = navigate({ to: current - 1, userInitiated: false })
 
     expect(event.defaultPrevented).toBe(false)
     expect(onDirtyBack).not.toHaveBeenCalled()
@@ -119,7 +146,7 @@ describe('useBackClose with unsaved changes', () => {
     render(<Form dirty onDirtyBack={onDirtyBack} />)
     fireEvent.click(screen.getByText('open'))
 
-    const event = navigate({ to: index - 1, cancelable: false })
+    const event = navigate({ to: current - 1, cancelable: false })
 
     expect(event.defaultPrevented).toBe(false)
     expect(onDirtyBack).not.toHaveBeenCalled()
@@ -129,9 +156,24 @@ describe('useBackClose with unsaved changes', () => {
     const onDirtyBack = vi.fn()
     render(<Form dirty onDirtyBack={onDirtyBack} />)
     fireEvent.click(screen.getByText('open'))
-    const own = index
+    const own = current
     pushState({}, '')
-    index += 1
+    pushEntry()
+
+    const event = navigate({ to: own })
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(onDirtyBack).not.toHaveBeenCalled()
+  })
+
+  it('still lets that back through after the browser drops its oldest entry', () => {
+    const onDirtyBack = vi.fn()
+    render(<Form dirty onDirtyBack={onDirtyBack} />)
+    fireEvent.click(screen.getByText('open'))
+    dropOldest()
+    const own = current
+    pushState({}, '')
+    pushEntry()
 
     const event = navigate({ to: own })
 
@@ -157,7 +199,7 @@ describe('useBackClose with unsaved changes', () => {
     render(<Form dirty onDirtyBack={onDirtyBack} />)
     fireEvent.click(screen.getByText('open'))
 
-    navigate({ to: index - 1 })
+    navigate({ to: current - 1 })
     navigation.removeEventListener('navigate', cancel)
 
     expect(onDirtyBack).not.toHaveBeenCalled()
