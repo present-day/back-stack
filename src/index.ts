@@ -34,6 +34,10 @@ import { type MutableRefObject, useEffect, useRef } from 'react'
 // entries already in someone's history still match after an upgrade.
 export const DEPTH_KEY = '__sheetBackCloseDepth'
 const SENTINEL_KEY = '__sheetBackClose'
+const ENTRY_KEY = '__sheetBackCloseEntry'
+// Unique across reloads, so an entry left from an earlier load never matches.
+const LOAD_ID = Math.random().toString(36).slice(2)
+let entryCount = 0
 const OWN_POP_TIMEOUT_MS = 1000
 const pendingOwnPops = new Set<() => void>()
 const ownedDepths = new Map<object, number>()
@@ -75,40 +79,52 @@ function popOwnEntry(depth: number, count = 1) {
   else window.history.go(-count)
 }
 
-const unmountedDepths = new Set<number>()
+/** Entry ids of overlays that unmounted while open, by depth. */
+const unmountedEntries = new Map<number, string>()
 
 /**
  * Overlays that unmount in the same render pop their entries in one step. Each
  * checking history on its own would miss its entry while the step back from
- * the one above it is still pending.
+ * the one above it is still pending. The top entry must be one of theirs: by
+ * now it may have been replaced, and a newer overlay may have pushed its own
+ * entry at the same depth.
  */
 function popUnmountedEntries() {
   const state = window.history.state as Record<string, unknown> | null
   const top = backStackDepth(state)
   let count = 0
-  if (state?.[SENTINEL_KEY] === true) {
-    while (unmountedDepths.has(top - count)) count++
+  if (
+    state?.[SENTINEL_KEY] === true &&
+    state[ENTRY_KEY] === unmountedEntries.get(top)
+  ) {
+    while (unmountedEntries.has(top - count)) count++
   }
-  unmountedDepths.clear()
+  unmountedEntries.clear()
   if (count > 0) popOwnEntry(top, count)
 }
 
-function queueUnmountPop(depth: number) {
-  if (unmountedDepths.size === 0) setTimeout(popUnmountedEntries, 0)
-  unmountedDepths.add(depth)
+function queueUnmountPop(depth: number, entry: string) {
+  if (unmountedEntries.size === 0) setTimeout(popUnmountedEntries, 0)
+  unmountedEntries.set(depth, entry)
 }
 
-/** A new entry means any step back still waited on has landed or never will. */
-function pushSentinel(depth: number) {
+/**
+ * A new entry means any step back still waited on has landed or never will.
+ * Returns the entry's id.
+ */
+function pushSentinel(depth: number): string {
   for (const release of pendingOwnPops) release()
   skipFromHref = null
   loadedOnto = null
+  entryCount += 1
+  const entry = `${LOAD_ID}:${entryCount}`
   window.history.pushState(
-    { [SENTINEL_KEY]: true, [DEPTH_KEY]: depth },
+    { [SENTINEL_KEY]: true, [DEPTH_KEY]: depth, [ENTRY_KEY]: entry },
     '',
     window.location.href,
   )
   lastEntry = { href: window.location.href, depth }
+  return entry
 }
 
 let lastEntry = { href: '', depth: 0 }
@@ -252,6 +268,7 @@ export function useBackClose({
   const closingFromPopstateRef = useRef(false)
   // Depth of this overlay's own sentinel entry; see backStackDepth.
   const depthRef = useRef(0)
+  const entryRef = useRef('')
   const pendingUnmountPopRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   )
@@ -271,7 +288,7 @@ export function useBackClose({
   useEffect(() => {
     if (active && !historyPushedRef.current) {
       depthRef.current = backStackDepth(window.history.state) + 1
-      pushSentinel(depthRef.current)
+      entryRef.current = pushSentinel(depthRef.current)
       markPushed(historyPushedRef, depthRef.current, true)
     }
 
@@ -302,6 +319,7 @@ export function useBackClose({
     return () => {
       if (!historyPushedRef.current) return
       const depth = depthRef.current
+      const entry = entryRef.current
       pendingUnmountPopRef.current = setTimeout(() => {
         pendingUnmountPopRef.current = null
         if (!historyPushedRef.current) return
@@ -313,7 +331,7 @@ export function useBackClose({
           suppress.current = false
           return
         }
-        queueUnmountPop(depth)
+        queueUnmountPop(depth, entry)
       }, 0)
     }
   }, [])
@@ -333,7 +351,7 @@ export function useBackClose({
       markPushed(historyPushedRef, depthRef.current, false)
 
       if (isDirtyRef.current?.()) {
-        pushSentinel(depthRef.current)
+        entryRef.current = pushSentinel(depthRef.current)
         markPushed(historyPushedRef, depthRef.current, true)
         onDirtyBackRef.current?.()
         return
