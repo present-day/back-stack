@@ -223,6 +223,20 @@ describe('useBackClose and the page under the sheet', () => {
     expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
   })
 
+  it('leaves a newer sheet open when the entry of one that unmounted was replaced before its step back', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const first = render(<OptionalSheet />)
+    fireEvent.click(screen.getByText('unmount'))
+    first.unmount()
+    window.history.replaceState(null, '', '/venue')
+    const onClose = vi.fn()
+    render(<Sheet name="next" open onClose={onClose} />)
+    await settle()
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+  })
+
   it('leaves history alone when it unmounts because the page navigated away', async () => {
     window.history.replaceState(null, '', '/venue')
     render(<OptionalSheet />)
