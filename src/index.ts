@@ -59,18 +59,38 @@ function markPushed(
  * same tap started (a row in a drawer that closes the drawer and opens a
  * profile). Overlay listeners are capturing and registered earlier, so they
  * still see the step and their depth checks still run.
+ *
+ * With `carryUrl`, the app rewrote the entry's URL, and the entry below still
+ * has the old one: a param cleared to close the overlay would come back and
+ * reopen it. So the URL moves down with the step.
  */
-function popOwnEntry(depth: number, count = 1) {
-  const href = window.location.href
+function popOwnEntry(depth: number, count = 1, carryUrl = false) {
+  let { href } = window.location
+  let { state } = window.history
+  const navigation = carryUrl ? navigationApi() : undefined
+  const key = navigation?.currentEntry?.key
+  // nuqs writes on a throttle, so it may rewrite once more before the step lands.
+  const onEntryChange = () => {
+    if (navigation?.currentEntry?.key !== key) return
+    href = window.location.href
+    state = window.history.state
+  }
+  navigation?.addEventListener('currententrychange', onEntryChange)
+
   const onPop = (event: PopStateEvent) => {
     if (backStackDepth(event.state) !== depth - count) return
     release()
+    if (carryUrl && window.location.href !== href) {
+      window.history.replaceState({ ...event.state, ...state }, '', href)
+      lastEntry = { href, depth: depth - count }
+    }
     if (window.location.href === href) event.stopImmediatePropagation()
   }
   const timer = window.setTimeout(() => release(), OWN_POP_TIMEOUT_MS)
   const release = () => {
     window.clearTimeout(timer)
     window.removeEventListener('popstate', onPop, true)
+    navigation?.removeEventListener('currententrychange', onEntryChange)
     pendingOwnPops.delete(release)
   }
   pendingOwnPops.add(release)
@@ -81,6 +101,7 @@ function popOwnEntry(depth: number, count = 1) {
 
 type PushedEntry = {
   id: string
+  pathname: string
   /** Held rather than its index, which goes stale when the browser drops the
    * oldest entry to stay under its cap. */
   entry: HistoryEntryLike | null
@@ -95,8 +116,10 @@ const unmountedEntries = new Map<number, PushedEntry>()
  * does when a form clears its step param on closing. That drops our keys from
  * the state, but nothing was pushed on top.
  */
-function isRewrittenInPlace({ entry, length }: PushedEntry): boolean {
+function isRewrittenInPlace({ entry, length, pathname }: PushedEntry): boolean {
   if (backStackDepth(window.history.state) > 0) return false
+  // The app replaced the page itself; stepping back would undo that.
+  if (window.location.pathname !== pathname) return false
   const current = navigationApi()?.currentEntry
   return current && entry
     ? current.key === entry.key
@@ -124,7 +147,7 @@ function popUnmountedEntries() {
     while (unmountedEntries.has(top - count)) count++
   }
   unmountedEntries.clear()
-  if (count > 0) popOwnEntry(top, count)
+  if (count > 0) popOwnEntry(top, count, rewritten !== undefined)
 }
 
 function queueUnmountPop(depth: number, entry: PushedEntry) {
@@ -149,6 +172,7 @@ function pushSentinel(depth: number): PushedEntry {
   lastEntry = { href: window.location.href, depth }
   return {
     id,
+    pathname: window.location.pathname,
     entry: navigationApi()?.currentEntry ?? null,
     length: window.history.length,
   }

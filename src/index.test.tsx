@@ -240,6 +240,55 @@ describe('useBackClose and the page under the sheet', () => {
     go.mockRestore()
   })
 
+  it("carries a rewritten URL back to the page under it, out of the router's sight", async () => {
+    window.history.replaceState({ page: 'venue' }, '', '/venue?sheet=claim')
+    const router = watchRouterPops()
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState({ tree: 'new' }, '', '/venue')
+    const back = vi.spyOn(window.history, 'back')
+    view.unmount()
+    await settle()
+
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(window.location.search).toBe('')
+    expect(window.history.state).toEqual({ page: 'venue', tree: 'new' })
+    expect(router.pops).toEqual([])
+    router.stop()
+    back.mockRestore()
+  })
+
+  it('carries the last URL when the app rewrites it again before the step back lands', async () => {
+    const navigation = Object.assign(new EventTarget(), {
+      currentEntry: { index: 1, key: 'sheet' },
+    })
+    Object.assign(window, { navigation })
+    window.history.replaceState(null, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState(null, '', '/venue?step=0')
+    const stepBack = window.history.back.bind(window.history)
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {
+      window.history.replaceState(null, '', '/venue')
+      navigation.dispatchEvent(new Event('currententrychange'))
+      stepBack()
+    })
+    view.unmount()
+    await settle()
+    back.mockRestore()
+    Reflect.deleteProperty(window, 'navigation')
+
+    expect(window.location.search).toBe('')
+  })
+
+  it('stays put when the app replaced the page with another before unmounting', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState(null, '', '/profile')
+    view.unmount()
+    await settle()
+
+    expect(window.location.pathname).toBe('/profile')
+  })
+
   it('stays put when the app pushed a query param before unmounting', async () => {
     window.history.replaceState(null, '', '/venue')
     const back = vi.spyOn(window.history, 'back')
