@@ -1,10 +1,16 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
-import { type MutableRefObject, useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { type MutableRefObject, StrictMode, useState } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useBackClose } from './index'
 
 const settle = () => act(() => new Promise((r) => setTimeout(r, 20)))
+
+// A sheet left open steps back as it unmounts; land that before the next test.
+afterEach(async () => {
+  cleanup()
+  await settle()
+})
 
 function Sheet({
   name,
@@ -200,6 +206,38 @@ describe('useBackClose and the page under the sheet', () => {
     await settle()
 
     expect(window.history.state?.__sheetBackClose).toBeUndefined()
+  })
+
+  it('drops its entry when unmounting also makes the app rewrite the URL', async () => {
+    window.history.replaceState(null, '', '/before')
+    window.history.pushState(null, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    const back = vi.spyOn(window.history, 'back')
+    view.unmount()
+    // nuqs clearing a query param as the sheet closes.
+    setTimeout(() => window.history.replaceState(null, '', '/venue'), 0)
+    await settle()
+
+    expect(back).toHaveBeenCalledTimes(1)
+    back.mockRestore()
+  })
+
+  it('keeps one entry through the StrictMode remount', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const back = vi.spyOn(window.history, 'back')
+    const push = vi.spyOn(window.history, 'pushState')
+    render(
+      <StrictMode>
+        <Sheet name="outer" open onClose={() => {}} />
+      </StrictMode>,
+    )
+    await settle()
+
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(back).not.toHaveBeenCalled()
+    expect(window.history.state?.__sheetBackClose).toBe(true)
+    push.mockRestore()
+    back.mockRestore()
   })
 
   it('keeps its entry when only the sheet below it unmounts', async () => {

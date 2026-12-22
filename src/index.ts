@@ -104,7 +104,7 @@ function popUnmountedEntries() {
 }
 
 function queueUnmountPop(depth: number, entry: string) {
-  if (unmountedEntries.size === 0) setTimeout(popUnmountedEntries, 0)
+  if (unmountedEntries.size === 0) queueMicrotask(popUnmountedEntries)
   unmountedEntries.set(depth, entry)
 }
 
@@ -272,9 +272,7 @@ export function useBackClose({
   // Held rather than its index, which goes stale when the browser drops the
   // oldest entry to stay under its cap.
   const historyEntryRef = useRef<HistoryEntryLike | null>(null)
-  const pendingUnmountPopRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  )
+  const mountsRef = useRef(0)
 
   const isDirtyRef = useRef(isDirty)
   isDirtyRef.current = isDirty
@@ -314,19 +312,18 @@ export function useBackClose({
   }, [active, suppressHistoryBackRef])
 
   // Deferred so React's StrictMode remount, which keeps the refs, finds the
-  // entry still there instead of stepping back and pushing again.
+  // entry still there instead of stepping back and pushing again. By a
+  // microtask and no longer: a router clearing a query param as the overlay
+  // goes rewrites the entry, and then it can't be told apart from the page's.
   useEffect(() => {
-    if (pendingUnmountPopRef.current) {
-      clearTimeout(pendingUnmountPopRef.current)
-      pendingUnmountPopRef.current = null
-    }
+    mountsRef.current += 1
+    const mount = mountsRef.current
     return () => {
       if (!historyPushedRef.current) return
       const depth = depthRef.current
       const entry = entryRef.current
-      pendingUnmountPopRef.current = setTimeout(() => {
-        pendingUnmountPopRef.current = null
-        if (!historyPushedRef.current) return
+      queueMicrotask(() => {
+        if (mountsRef.current !== mount || !historyPushedRef.current) return
         markPushed(historyPushedRef, depthRef.current, false)
         // A navigation the overlay started may still be loading, so the URL has
         // not moved yet; stepping back now would cancel it.
@@ -336,7 +333,7 @@ export function useBackClose({
           return
         }
         queueUnmountPop(depth, entry)
-      }, 0)
+      })
     }
   }, [])
 
