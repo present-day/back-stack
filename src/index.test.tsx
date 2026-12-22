@@ -208,17 +208,48 @@ describe('useBackClose and the page under the sheet', () => {
     expect(window.history.state?.__sheetBackClose).toBeUndefined()
   })
 
-  it('drops its entry when unmounting also makes the app rewrite the URL', async () => {
+  it('drops its entry when the app rewrote it before unmounting', async () => {
     window.history.replaceState(null, '', '/before')
     window.history.pushState(null, '', '/venue')
     const view = render(<Sheet name="outer" open onClose={() => {}} />)
     const back = vi.spyOn(window.history, 'back')
-    view.unmount()
     // nuqs clearing a query param as the sheet closes.
-    setTimeout(() => window.history.replaceState(null, '', '/venue'), 0)
+    window.history.replaceState(null, '', '/venue')
+    view.unmount()
     await settle()
 
     expect(back).toHaveBeenCalledTimes(1)
+    back.mockRestore()
+  })
+
+  it('drops every entry when stacked sheets unmount after the top one was rewritten', async () => {
+    window.history.replaceState(null, '', '/before')
+    window.history.pushState(null, '', '/venue')
+    const go = vi.spyOn(window.history, 'go')
+    const view = render(
+      <>
+        <Sheet name="outer" open onClose={() => {}} />
+        <Sheet name="inner" open onClose={() => {}} />
+      </>,
+    )
+    window.history.replaceState(null, '', '/venue')
+    view.unmount()
+    await settle()
+
+    expect(go).toHaveBeenCalledWith(-2)
+    go.mockRestore()
+  })
+
+  it('stays put when the app pushed a query param before unmounting', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const back = vi.spyOn(window.history, 'back')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.pushState(null, '', '/venue?tab=feed')
+    view.unmount()
+    await settle()
+
+    expect(back).not.toHaveBeenCalled()
+    expect(window.location.search).toBe('?tab=feed')
     back.mockRestore()
   })
 
