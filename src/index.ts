@@ -35,6 +35,9 @@ import { type MutableRefObject, useEffect, useRef } from 'react'
 export const DEPTH_KEY = '__sheetBackCloseDepth'
 const SENTINEL_KEY = '__sheetBackClose'
 const ENTRY_KEY = '__sheetBackCloseEntry'
+/** On an open overlay's entry whose URL came from one closed above it, so the
+ * page below still has the old URL. */
+const CARRIED_KEY = '__sheetBackCloseCarried'
 // Unique across reloads, so an entry left from an earlier load never matches.
 const LOAD_ID = Math.random().toString(36).slice(2)
 let entryCount = 0
@@ -59,18 +62,51 @@ function markPushed(
  * same tap started (a row in a drawer that closes the drawer and opens a
  * profile). Overlay listeners are capturing and registered earlier, so they
  * still see the step and their depth checks still run.
+ *
+ * With `rewritten`, the app rewrote the entry, and the entry below still has
+ * the old URL: a param cleared to close the overlay would come back and reopen
+ * it. So the URL and state move down with the step.
  */
-function popOwnEntry(depth: number, count = 1) {
-  const href = window.location.href
+function popOwnEntry(depth: number, count = 1, rewritten = false) {
+  let { href } = window.location
+  let { state } = window.history
+  const carry = rewritten || state?.[CARRIED_KEY] === true
+  const navigation = carry ? navigationApi() : undefined
+  const key = navigation?.currentEntry?.key
+  // nuqs writes on a throttle, so it may rewrite once more before the step lands.
+  const onEntryChange = () => {
+    if (navigation?.currentEntry?.key !== key) return
+    href = window.location.href
+    state = window.history.state
+  }
+  navigation?.addEventListener('currententrychange', onEntryChange)
+
   const onPop = (event: PopStateEvent) => {
-    if (backStackDepth(event.state) !== depth - count) return
+    const landing = depth - count
+    if (backStackDepth(event.state) !== landing) return
     release()
+    if (carry) {
+      window.history.replaceState(
+        {
+          ...event.state,
+          ...state,
+          [SENTINEL_KEY]: event.state?.[SENTINEL_KEY],
+          [DEPTH_KEY]: event.state?.[DEPTH_KEY],
+          [ENTRY_KEY]: event.state?.[ENTRY_KEY],
+          [CARRIED_KEY]: landing > 0 || undefined,
+        },
+        '',
+        href,
+      )
+      lastEntry = { href, depth: landing }
+    }
     if (window.location.href === href) event.stopImmediatePropagation()
   }
   const timer = window.setTimeout(() => release(), OWN_POP_TIMEOUT_MS)
   const release = () => {
     window.clearTimeout(timer)
     window.removeEventListener('popstate', onPop, true)
+    navigation?.removeEventListener('currententrychange', onEntryChange)
     pendingOwnPops.delete(release)
   }
   pendingOwnPops.add(release)
@@ -79,52 +115,80 @@ function popOwnEntry(depth: number, count = 1) {
   else window.history.go(-count)
 }
 
-/** Entry ids of overlays that unmounted while open, by depth. */
-const unmountedEntries = new Map<number, string>()
+type PushedEntry = {
+  id: string
+  pathname: string
+  /** Held rather than its index, which goes stale when the browser drops the
+   * oldest entry to stay under its cap. */
+  entry: HistoryEntryLike | null
+}
+
+/** Overlays that unmounted while open, by depth. */
+const unmountedEntries = new Map<number, PushedEntry>()
+
+function isMarked({ id }: PushedEntry): boolean {
+  const { state } = window.history
+  return state?.[SENTINEL_KEY] === true && state[ENTRY_KEY] === id
+}
+
+/**
+ * Whether the page is still on this entry after something rewrote it, as nuqs
+ * does when a form clears its step param on closing. That drops our keys from
+ * the state. Without the Navigation API nothing tells a rewritten entry from
+ * another one, so the overlay's entry stays rather than risk a wrong step.
+ */
+function isRewrittenInPlace({ entry }: PushedEntry): boolean {
+  if (backStackDepth(window.history.state) > 0) return false
+  return entry !== null && navigationApi()?.currentEntry?.key === entry.key
+}
 
 /**
  * Overlays that unmount in the same render pop their entries in one step. Each
  * checking history on its own would miss its entry while the step back from
- * the one above it is still pending. The top entry must be one of theirs: by
- * now it may have been replaced, and a newer overlay may have pushed its own
- * entry at the same depth.
+ * the one above it is still pending. The top entry must be one of theirs: a
+ * newer overlay may have pushed its own entry at the same depth.
  */
 function popUnmountedEntries() {
-  const state = window.history.state as Record<string, unknown> | null
-  const top = backStackDepth(state)
-  let count = 0
-  if (
-    state?.[SENTINEL_KEY] === true &&
-    state[ENTRY_KEY] === unmountedEntries.get(top)
-  ) {
-    while (unmountedEntries.has(top - count)) count++
+  // On another path the app replaced the page; stepping back would undo that.
+  const top = [...unmountedEntries].find(
+    ([, pushed]) =>
+      pushed.pathname === window.location.pathname &&
+      (isMarked(pushed) || isRewrittenInPlace(pushed)),
+  )
+  if (top) {
+    const [depth, pushed] = top
+    let count = 0
+    while (unmountedEntries.has(depth - count)) count++
+    popOwnEntry(depth, count, !isMarked(pushed))
   }
   unmountedEntries.clear()
-  if (count > 0) popOwnEntry(top, count)
 }
 
-function queueUnmountPop(depth: number, entry: string) {
+function queueUnmountPop(depth: number, entry: PushedEntry) {
   if (unmountedEntries.size === 0) setTimeout(popUnmountedEntries, 0)
   unmountedEntries.set(depth, entry)
 }
 
 /**
  * A new entry means any step back still waited on has landed or never will.
- * Returns the entry's id.
  */
-function pushSentinel(depth: number): string {
+function pushSentinel(depth: number): PushedEntry {
   for (const release of pendingOwnPops) release()
   skipFromHref = null
   loadedOnto = null
   entryCount += 1
-  const entry = `${LOAD_ID}:${entryCount}`
+  const id = `${LOAD_ID}:${entryCount}`
   window.history.pushState(
-    { [SENTINEL_KEY]: true, [DEPTH_KEY]: depth, [ENTRY_KEY]: entry },
+    { [SENTINEL_KEY]: true, [DEPTH_KEY]: depth, [ENTRY_KEY]: id },
     '',
     window.location.href,
   )
   lastEntry = { href: window.location.href, depth }
-  return entry
+  return {
+    id,
+    pathname: window.location.pathname,
+    entry: navigationApi()?.currentEntry ?? null,
+  }
 }
 
 let lastEntry = { href: '', depth: 0 }
@@ -268,10 +332,7 @@ export function useBackClose({
   const closingFromPopstateRef = useRef(false)
   // Depth of this overlay's own sentinel entry; see backStackDepth.
   const depthRef = useRef(0)
-  const entryRef = useRef('')
-  // Held rather than its index, which goes stale when the browser drops the
-  // oldest entry to stay under its cap.
-  const historyEntryRef = useRef<HistoryEntryLike | null>(null)
+  const entryRef = useRef<PushedEntry | null>(null)
   const pendingUnmountPopRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   )
@@ -292,7 +353,6 @@ export function useBackClose({
     if (active && !historyPushedRef.current) {
       depthRef.current = backStackDepth(window.history.state) + 1
       entryRef.current = pushSentinel(depthRef.current)
-      historyEntryRef.current = navigationApi()?.currentEntry ?? null
       markPushed(historyPushedRef, depthRef.current, true)
     }
 
@@ -335,7 +395,7 @@ export function useBackClose({
           suppress.current = false
           return
         }
-        queueUnmountPop(depth, entry)
+        if (entry) queueUnmountPop(depth, entry)
       }, 0)
     }
   }, [])
@@ -356,7 +416,6 @@ export function useBackClose({
 
       if (isDirtyRef.current?.()) {
         entryRef.current = pushSentinel(depthRef.current)
-        historyEntryRef.current = navigationApi()?.currentEntry ?? null
         markPushed(historyPushedRef, depthRef.current, true)
         onDirtyBackRef.current?.()
         return
@@ -386,7 +445,7 @@ export function useBackClose({
         !navigate.cancelable ||
         !navigate.userInitiated ||
         navigate.navigationType !== 'traverse' ||
-        navigate.destination.index >= (historyEntryRef.current?.index ?? -1) ||
+        navigate.destination.index >= (entryRef.current?.entry?.index ?? -1) ||
         !isDirtyRef.current?.()
       ) {
         return
@@ -406,7 +465,7 @@ type NavigateEventLike = Event & {
   destination: { index: number }
 }
 
-type HistoryEntryLike = { readonly index: number }
+type HistoryEntryLike = { readonly index: number; readonly key: string }
 
 type NavigationLike = EventTarget & {
   currentEntry: HistoryEntryLike | null

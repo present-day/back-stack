@@ -1,10 +1,18 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
-import { type MutableRefObject, useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { type MutableRefObject, StrictMode, useState } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useBackClose } from './index'
 
 const settle = () => act(() => new Promise((r) => setTimeout(r, 20)))
+
+// A sheet left open steps back as it unmounts; land that before the next test.
+afterEach(async () => {
+  cleanup()
+  await settle()
+  uninstallNavigation()
+  uninstallNavigation = () => {}
+})
 
 function Sheet({
   name,
@@ -27,6 +35,52 @@ function Sheet({
     </div>
   ) : null
 }
+
+/** jsdom has no Navigation API: one whose entries keep their key when rewritten. */
+function installNavigation() {
+  const { pushState, replaceState, back, go } = window.history
+  const navigation = Object.assign(new EventTarget(), {
+    currentEntry: { index: 0, key: 'start' },
+  })
+  const entries = [navigation.currentEntry]
+  let index = 0
+  let pushed = 0
+  let step = 0
+  const moveTo = (next: number) => {
+    index = next
+    navigation.currentEntry = entries[index] ?? { index, key: `before${index}` }
+    navigation.dispatchEvent(new Event('currententrychange'))
+  }
+  const onPop = () => moveTo(index + step)
+  const { history } = window
+  history.pushState = (...args) => {
+    pushState.apply(history, args)
+    entries.splice(index + 1)
+    entries.push({ index: index + 1, key: `pushed${++pushed}` })
+    moveTo(index + 1)
+  }
+  history.replaceState = (...args) => {
+    replaceState.apply(history, args)
+    navigation.dispatchEvent(new Event('currententrychange'))
+  }
+  history.back = () => {
+    step = -1
+    back.call(history)
+  }
+  history.go = (delta = 0) => {
+    step = delta
+    go.call(history, delta)
+  }
+  Object.assign(window, { navigation })
+  window.addEventListener('popstate', onPop, true)
+  uninstallNavigation = () => {
+    window.removeEventListener('popstate', onPop, true)
+    for (const name of ['pushState', 'replaceState', 'back', 'go'])
+      Reflect.deleteProperty(history, name)
+    Reflect.deleteProperty(window, 'navigation')
+  }
+}
+let uninstallNavigation = () => {}
 
 function Harness() {
   const [outer, setOuter] = useState(false)
@@ -200,6 +254,178 @@ describe('useBackClose and the page under the sheet', () => {
     await settle()
 
     expect(window.history.state?.__sheetBackClose).toBeUndefined()
+  })
+
+  it('drops its entry when the app rewrote it before unmounting', async () => {
+    installNavigation()
+    window.history.replaceState(null, '', '/before')
+    window.history.pushState(null, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    const back = vi.spyOn(window.history, 'back')
+    // nuqs clearing a query param as the sheet closes.
+    window.history.replaceState(null, '', '/venue')
+    view.unmount()
+    await settle()
+
+    expect(back).toHaveBeenCalledTimes(1)
+    back.mockRestore()
+  })
+
+  it('drops every entry when stacked sheets unmount after the top one was rewritten', async () => {
+    installNavigation()
+    window.history.replaceState(null, '', '/before')
+    window.history.pushState(null, '', '/venue')
+    const go = vi.spyOn(window.history, 'go')
+    const view = render(
+      <>
+        <Sheet name="outer" open onClose={() => {}} />
+        <Sheet name="inner" open onClose={() => {}} />
+      </>,
+    )
+    window.history.replaceState(null, '', '/venue')
+    view.unmount()
+    await settle()
+
+    expect(go).toHaveBeenCalledWith(-2)
+    go.mockRestore()
+  })
+
+  it("carries a rewritten URL back to the page under it, out of the router's sight", async () => {
+    installNavigation()
+    window.history.replaceState({ page: 'venue' }, '', '/venue?sheet=claim')
+    const router = watchRouterPops()
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState({ tree: 'new' }, '', '/venue')
+    const back = vi.spyOn(window.history, 'back')
+    view.unmount()
+    await settle()
+
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(window.location.search).toBe('')
+    expect(window.history.state).toEqual({ page: 'venue', tree: 'new' })
+    expect(router.pops).toEqual([])
+    router.stop()
+    back.mockRestore()
+  })
+
+  it('carries the last URL when the app rewrites it again before the step back lands', async () => {
+    installNavigation()
+    window.history.replaceState(null, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState(null, '', '/venue?step=0')
+    const stepBack = window.history.back
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {
+      stepBack()
+      window.history.replaceState(null, '', '/venue')
+    })
+    view.unmount()
+    await settle()
+
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(window.location.search).toBe('')
+    back.mockRestore()
+  })
+
+  it('carries state the app wrote without changing the URL', async () => {
+    installNavigation()
+    window.history.replaceState({ page: 'venue' }, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState({ tree: 'new' }, '', '/venue')
+    view.unmount()
+    await settle()
+
+    expect(window.history.state).toEqual({ page: 'venue', tree: 'new' })
+  })
+
+  it.each(['closes', 'unmounts'])(
+    'keeps a param cleared by the sheet above when the one below %s later',
+    async (how) => {
+      installNavigation()
+      window.history.replaceState(null, '', '/venue?sheet=claim')
+      const sheets = (outer: 'open' | 'closed' | 'gone', inner: boolean) => (
+        <>
+          {outer !== 'gone' && (
+            <Sheet name="outer" open={outer === 'open'} onClose={() => {}} />
+          )}
+          {inner && <Sheet name="inner" open onClose={() => {}} />}
+        </>
+      )
+      const { rerender } = render(sheets('open', true))
+      window.history.replaceState(null, '', '/venue')
+      rerender(sheets('open', false))
+      await settle()
+      expect(screen.getByText('outer sheet')).toBeTruthy()
+      expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+
+      rerender(sheets(how === 'closes' ? 'closed' : 'gone', false))
+      await settle()
+      expect(window.location.search).toBe('')
+      expect(window.history.state?.__sheetBackCloseDepth).toBeUndefined()
+    },
+  )
+
+  it('leaves a rewritten entry alone where the browser cannot tell it from another', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState(null, '', '/venue?tab=feed')
+    const back = vi.spyOn(window.history, 'back')
+    view.unmount()
+    await settle()
+
+    expect(back).not.toHaveBeenCalled()
+    back.mockRestore()
+  })
+
+  it('stays put when the app replaced the page but kept our state keys', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState(window.history.state, '', '/profile')
+    view.unmount()
+    await settle()
+
+    expect(window.location.pathname).toBe('/profile')
+  })
+
+  it('stays put when the app replaced the page with another before unmounting', async () => {
+    installNavigation()
+    window.history.replaceState(null, '', '/venue')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.replaceState(null, '', '/profile')
+    view.unmount()
+    await settle()
+
+    expect(window.location.pathname).toBe('/profile')
+  })
+
+  it('stays put when the app pushed a query param before unmounting', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const back = vi.spyOn(window.history, 'back')
+    const view = render(<Sheet name="outer" open onClose={() => {}} />)
+    window.history.pushState(null, '', '/venue?tab=feed')
+    view.unmount()
+    await settle()
+
+    expect(back).not.toHaveBeenCalled()
+    expect(window.location.search).toBe('?tab=feed')
+    back.mockRestore()
+  })
+
+  it('keeps one entry through the StrictMode remount', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const back = vi.spyOn(window.history, 'back')
+    const push = vi.spyOn(window.history, 'pushState')
+    render(
+      <StrictMode>
+        <Sheet name="outer" open onClose={() => {}} />
+      </StrictMode>,
+    )
+    await settle()
+
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(back).not.toHaveBeenCalled()
+    expect(window.history.state?.__sheetBackClose).toBe(true)
+    push.mockRestore()
+    back.mockRestore()
   })
 
   it('keeps its entry when only the sheet below it unmounts', async () => {
