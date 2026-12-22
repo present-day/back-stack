@@ -35,6 +35,9 @@ import { type MutableRefObject, useEffect, useRef } from 'react'
 export const DEPTH_KEY = '__sheetBackCloseDepth'
 const SENTINEL_KEY = '__sheetBackClose'
 const ENTRY_KEY = '__sheetBackCloseEntry'
+/** On an open overlay's entry whose URL came from one closed above it, so the
+ * page below still has the old URL. */
+const CARRIED_KEY = '__sheetBackCloseCarried'
 // Unique across reloads, so an entry left from an earlier load never matches.
 const LOAD_ID = Math.random().toString(36).slice(2)
 let entryCount = 0
@@ -60,14 +63,15 @@ function markPushed(
  * profile). Overlay listeners are capturing and registered earlier, so they
  * still see the step and their depth checks still run.
  *
- * With `carryUrl`, the app rewrote the entry's URL, and the entry below still
- * has the old one: a param cleared to close the overlay would come back and
- * reopen it. So the URL moves down with the step.
+ * With `rewritten`, the app rewrote the entry, and the entry below still has
+ * the old URL: a param cleared to close the overlay would come back and reopen
+ * it. So the URL and state move down with the step.
  */
-function popOwnEntry(depth: number, count = 1, carryUrl = false) {
+function popOwnEntry(depth: number, count = 1, rewritten = false) {
   let { href } = window.location
   let { state } = window.history
-  const navigation = carryUrl ? navigationApi() : undefined
+  const carry = rewritten || state?.[CARRIED_KEY] === true
+  const navigation = carry ? navigationApi() : undefined
   const key = navigation?.currentEntry?.key
   // nuqs writes on a throttle, so it may rewrite once more before the step lands.
   const onEntryChange = () => {
@@ -78,11 +82,23 @@ function popOwnEntry(depth: number, count = 1, carryUrl = false) {
   navigation?.addEventListener('currententrychange', onEntryChange)
 
   const onPop = (event: PopStateEvent) => {
-    if (backStackDepth(event.state) !== depth - count) return
+    const landing = depth - count
+    if (backStackDepth(event.state) !== landing) return
     release()
-    if (carryUrl && window.location.href !== href) {
-      window.history.replaceState({ ...event.state, ...state }, '', href)
-      lastEntry = { href, depth: depth - count }
+    if (carry) {
+      window.history.replaceState(
+        {
+          ...event.state,
+          ...state,
+          [SENTINEL_KEY]: event.state?.[SENTINEL_KEY],
+          [DEPTH_KEY]: event.state?.[DEPTH_KEY],
+          [ENTRY_KEY]: event.state?.[ENTRY_KEY],
+          [CARRIED_KEY]: landing > 0 || undefined,
+        },
+        '',
+        href,
+      )
+      lastEntry = { href, depth: landing }
     }
     if (window.location.href === href) event.stopImmediatePropagation()
   }
@@ -105,25 +121,25 @@ type PushedEntry = {
   /** Held rather than its index, which goes stale when the browser drops the
    * oldest entry to stay under its cap. */
   entry: HistoryEntryLike | null
-  length: number
 }
 
 /** Overlays that unmounted while open, by depth. */
 const unmountedEntries = new Map<number, PushedEntry>()
 
+function isMarked({ id }: PushedEntry): boolean {
+  const { state } = window.history
+  return state?.[SENTINEL_KEY] === true && state[ENTRY_KEY] === id
+}
+
 /**
  * Whether the page is still on this entry after something rewrote it, as nuqs
  * does when a form clears its step param on closing. That drops our keys from
- * the state, but nothing was pushed on top.
+ * the state. Without the Navigation API nothing tells a rewritten entry from
+ * another one, so the overlay's entry stays rather than risk a wrong step.
  */
-function isRewrittenInPlace({ entry, length, pathname }: PushedEntry): boolean {
+function isRewrittenInPlace({ entry }: PushedEntry): boolean {
   if (backStackDepth(window.history.state) > 0) return false
-  // The app replaced the page itself; stepping back would undo that.
-  if (window.location.pathname !== pathname) return false
-  const current = navigationApi()?.currentEntry
-  return current && entry
-    ? current.key === entry.key
-    : window.history.length === length
+  return entry !== null && navigationApi()?.currentEntry?.key === entry.key
 }
 
 /**
@@ -133,21 +149,19 @@ function isRewrittenInPlace({ entry, length, pathname }: PushedEntry): boolean {
  * newer overlay may have pushed its own entry at the same depth.
  */
 function popUnmountedEntries() {
-  const state = window.history.state as Record<string, unknown> | null
-  const rewritten = [...unmountedEntries].find(([, pushed]) =>
-    isRewrittenInPlace(pushed),
+  // On another path the app replaced the page; stepping back would undo that.
+  const top = [...unmountedEntries].find(
+    ([, pushed]) =>
+      pushed.pathname === window.location.pathname &&
+      (isMarked(pushed) || isRewrittenInPlace(pushed)),
   )
-  const top = rewritten?.[0] ?? backStackDepth(state)
-  let count = 0
-  if (
-    rewritten ||
-    (state?.[SENTINEL_KEY] === true &&
-      state[ENTRY_KEY] === unmountedEntries.get(top)?.id)
-  ) {
-    while (unmountedEntries.has(top - count)) count++
+  if (top) {
+    const [depth, pushed] = top
+    let count = 0
+    while (unmountedEntries.has(depth - count)) count++
+    popOwnEntry(depth, count, !isMarked(pushed))
   }
   unmountedEntries.clear()
-  if (count > 0) popOwnEntry(top, count, rewritten !== undefined)
 }
 
 function queueUnmountPop(depth: number, entry: PushedEntry) {
@@ -174,7 +188,6 @@ function pushSentinel(depth: number): PushedEntry {
     id,
     pathname: window.location.pathname,
     entry: navigationApi()?.currentEntry ?? null,
-    length: window.history.length,
   }
 }
 
