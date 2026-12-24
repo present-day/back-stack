@@ -94,6 +94,39 @@ function ThreeSheets() {
   )
 }
 
+function NestedUnderTwo() {
+  const [open, setOpen] = useState<string[]>([])
+  const sheet = (name: string) => (
+    <Sheet
+      name={name}
+      open={open.includes(name)}
+      onClose={() => setOpen((names) => names.filter((n) => n !== name))}
+    />
+  )
+  return (
+    <>
+      {sheet('kept')}
+      {sheet('top')}
+      {sheet('lower')}
+      {open.includes('lower') && open.includes('nested') && (
+        <Sheet name="nested" open onClose={() => {}} />
+      )}
+      {['lower', 'nested', 'kept', 'top'].map((name) => (
+        <button
+          key={name}
+          type="button"
+          onClick={() => setOpen((names) => [...names, name])}
+        >
+          open {name}
+        </button>
+      ))}
+      <button type="button" onClick={() => setOpen(['kept'])}>
+        close all but kept
+      </button>
+    </>
+  )
+}
+
 function SheetWithDrawer() {
   const [open, setOpen] = useState(true)
   return (
@@ -677,6 +710,27 @@ describe('useBackClose and the page under the sheet', () => {
       stopFirst()
       stopSecond()
     }
+  })
+
+  it('keeps a sheet open when one under it closes with a nested one that unmounts', async () => {
+    window.history.replaceState(null, '', '/home')
+    window.history.pushState(null, '', '/venue')
+    render(<NestedUnderTwo />)
+    for (const name of ['lower', 'nested', 'kept', 'top']) {
+      fireEvent.click(screen.getByText(`open ${name}`))
+      await settle()
+    }
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(4)
+
+    fireEvent.click(screen.getByText('close all but kept'))
+    await settle()
+    await settle()
+    expect(screen.getByText('kept sheet')).toBeTruthy()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+    window.history.back()
+    await settle()
+    expect(screen.queryByText('kept sheet')).toBeNull()
+    expect(window.location.pathname).toBe('/venue')
   })
 
   it('keeps the middle sheet of three open when the other two close together', async () => {
