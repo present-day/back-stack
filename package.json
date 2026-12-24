@@ -25,10 +25,12 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
+    "demo": "vite --config demo/vite.config.mts",
+    "demo:build": "vite build --config demo/vite.config.mts",
     "prepublishOnly": "bun run build",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "type-check": "tsc --noEmit && tsc --noEmit -p e2e",
+    "type-check": "tsc --noEmit && tsc --noEmit -p e2e && tsc --noEmit -p demo",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:size": "node scripts/size.mjs",
@@ -61,6 +63,7 @@
     "react": ">=18.0.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@biomejs/biome": "2.6.11",
     "@playwright/test": "1.66.0",
     "@testing-library/react": "16.3.3",

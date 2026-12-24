@@ -2,6 +2,8 @@
 
 Back closes the top overlay instead of leaving the page. While a sheet, drawer, dialog or lightbox is open, Back, Android's back button and Safari's edge swipe close it.
 
+**[Try the live demo](https://present-day.github.io/back-stack/)**, best on a phone.
+
 ```sh
 bun add @present-day/back-stack
 ```
@@ -54,6 +56,7 @@ bun run test
 bun run build
 bun run test:size   # gzipped size against its budget
 bun run test:e2e    # Chromium, Firefox and WebKit, against the build
+bun run demo        # the live demo page, from demo/
 ```
 
 The browser tests need Playwright's browsers (`bunx playwright install`), or run in the `mcr.microsoft.com/playwright` image that CI uses.
