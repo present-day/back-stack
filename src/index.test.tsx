@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { type MutableRefObject, StrictMode, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { useBackClose } from './index'
+import { onHistoryStep, useBackClose } from './index'
 
 const settle = () => act(() => new Promise((r) => setTimeout(r, 20)))
 
@@ -636,6 +636,47 @@ describe('useBackClose and the page under the sheet', () => {
       Object.assign(window.history, { back, go })
     }
     expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+  })
+
+  it('lets onHistoryStep hear the step back a sheet takes itself, which the page does not hear', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const heard = vi.fn()
+    const app = vi.fn()
+    const stopHearing = onHistoryStep(heard)
+    window.addEventListener('popstate', app)
+    try {
+      render(<Harness />)
+      fireEvent.click(screen.getByText('open outer'))
+      fireEvent.click(screen.getByText('close outer'))
+      await settle()
+      expect(heard).toHaveBeenCalledTimes(1)
+      expect(app).not.toHaveBeenCalled()
+
+      stopHearing()
+      fireEvent.click(screen.getByText('open outer'))
+      fireEvent.click(screen.getByText('close outer'))
+      await settle()
+      expect(heard).toHaveBeenCalledTimes(1)
+    } finally {
+      stopHearing()
+      window.removeEventListener('popstate', app)
+    }
+  })
+
+  it('does not call an onHistoryStep listener that an earlier one removed during the step', async () => {
+    window.history.replaceState(null, '', '/venue')
+    window.history.pushState(null, '', '/next')
+    const second = vi.fn()
+    const stopFirst = onHistoryStep(() => stopSecond())
+    const stopSecond = onHistoryStep(second)
+    try {
+      window.history.back()
+      await settle()
+      expect(second).not.toHaveBeenCalled()
+    } finally {
+      stopFirst()
+      stopSecond()
+    }
   })
 
   it('keeps the middle sheet of three open when the other two close together', async () => {
