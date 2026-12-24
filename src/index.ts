@@ -51,8 +51,6 @@ type Shared = {
   pendingOwnPops: Set<() => void>
   /** The depth of each open overlay's entry. */
   ownedDepths: Map<object, number>
-  /** Entries the steps back still waited on will leave. */
-  pendingSteps: number
   /** Overlays waiting for those steps to land before they push an entry. */
   waitingPushes: Set<() => void>
 }
@@ -71,7 +69,6 @@ const createShared = (): Shared => ({
   stopped: new WeakSet(),
   pendingOwnPops: new Set(),
   ownedDepths: new Map(),
-  pendingSteps: 0,
   waitingPushes: new Set(),
 })
 const holder =
@@ -100,7 +97,7 @@ function stop(event: PopStateEvent) {
  * take that for Back.
  */
 function pushWhenPopsLand(push: () => void): () => void {
-  if (pendingOwnPops.size === 0) {
+  if (pendingOwnPops.size === 0 && closingDepths.size === 0) {
     push()
     return () => {}
   }
@@ -108,8 +105,50 @@ function pushWhenPopsLand(push: () => void): () => void {
   return () => waitingPushes.delete(push)
 }
 
+/** Entries of overlays that closed in this task, by depth. */
+const closingDepths = new Set<number>()
+
+/**
+ * Overlays that close in the same task step back together, in one step.
+ * WebKit runs two `history.back()` calls made in one task as a single step.
+ */
+function queueClose(depth: number) {
+  if (closingDepths.size === 0) queueMicrotask(popClosingEntries)
+  closingDepths.add(depth)
+}
+
+function popClosingEntries() {
+  const depths = [...closingDepths].sort((a, b) => b - a)
+  closingDepths.clear()
+  for (let from = 0; from < depths.length; ) {
+    const top = depths[from] as number
+    let count = 1
+    while (depths[from + count] === top - count) count++
+    popOwnEntry(top, count)
+    from += count
+  }
+  runWaitingPushes()
+}
+
+type FreshPush = {
+  depth: number
+  /** Gives the entry up and pushes it again once the steps back have landed. */
+  pushAgain: () => void
+}
+
+/**
+ * Entries pushed in this task. An overlay that closes in the same render as
+ * one of these opened, but after it, finds that entry on top of its own.
+ */
+const freshPushes = new Set<FreshPush>()
+
+function noteFreshPush(fresh: FreshPush) {
+  if (freshPushes.size === 0) queueMicrotask(() => freshPushes.clear())
+  freshPushes.add(fresh)
+}
+
 function runWaitingPushes() {
-  if (pendingOwnPops.size > 0) return
+  if (pendingOwnPops.size > 0 || closingDepths.size > 0) return
   for (const push of [...waitingPushes]) {
     waitingPushes.delete(push)
     push()
@@ -202,13 +241,11 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
   }, OWN_POP_TIMEOUT_MS)
   const release = () => {
     if (!pendingOwnPops.delete(release)) return
-    shared.pendingSteps -= count
     window.clearTimeout(timer)
     listeners.delete(onPop)
     navigation?.removeEventListener('currententrychange', onEntryChange)
   }
   pendingOwnPops.add(release)
-  shared.pendingSteps += count
   listeners.add(onPop)
   if (count === 1) window.history.back()
   else window.history.go(-count)
@@ -435,6 +472,7 @@ export function useBackClose({
     null,
   )
   const cancelWaitingPushRef = useRef<(() => void) | null>(null)
+  const freshPushRef = useRef<FreshPush | null>(null)
 
   const isDirtyRef = useRef(isDirty)
   isDirtyRef.current = isDirty
@@ -450,17 +488,27 @@ export function useBackClose({
 
   useEffect(() => {
     if (active && !historyPushedRef.current && !cancelWaitingPushRef.current) {
-      cancelWaitingPushRef.current = pushWhenPopsLand(() => {
+      const push = () => {
         cancelWaitingPushRef.current = null
         depthRef.current = backStackDepth(window.history.state) + 1
         entryRef.current = pushSentinel(depthRef.current)
         markPushed(historyPushedRef, depthRef.current, true)
-      })
+        freshPushRef.current = {
+          depth: depthRef.current,
+          pushAgain: () => {
+            markPushed(historyPushedRef, depthRef.current, false)
+            cancelWaitingPushRef.current = pushWhenPopsLand(push)
+          },
+        }
+        noteFreshPush(freshPushRef.current)
+      }
+      cancelWaitingPushRef.current = pushWhenPopsLand(push)
     }
 
     if (!active) {
       cancelWaitingPushRef.current?.()
       cancelWaitingPushRef.current = null
+      if (freshPushRef.current) freshPushes.delete(freshPushRef.current)
     }
 
     if (
@@ -468,17 +516,27 @@ export function useBackClose({
       historyPushedRef.current &&
       !closingFromPopstateRef.current
     ) {
-      // Where the page will be once the steps back already asked for land.
-      const top = backStackDepth(window.history.state) - shared.pendingSteps
       markPushed(historyPushedRef, depthRef.current, false)
       if (suppressHistoryBackRef?.current) {
         suppressHistoryBackRef.current = false
-      } else if (top <= depthRef.current) {
-        popOwnEntry(depthRef.current)
+      } else {
+        // Overlays that opened in this render, before this effect ran, have
+        // their entries on top of this one. A step back would land on this
+        // entry and close them, so their entries go too and are pushed again
+        // once the step has landed.
+        const above = [...freshPushes].filter(
+          (fresh) => fresh.depth > depthRef.current,
+        )
+        const top = backStackDepth(window.history.state)
+        queueClose(depthRef.current)
+        if (above.length > 0 && top === depthRef.current + above.length) {
+          for (const fresh of above) {
+            freshPushes.delete(fresh)
+            queueClose(fresh.depth)
+            fresh.pushAgain()
+          }
+        }
       }
-      // Otherwise an overlay that is staying open has its entry above this
-      // one. Stepping back would land on this entry and close that overlay;
-      // left behind, it is skipped when Back reaches it.
     }
 
     closingFromPopstateRef.current = false
@@ -494,6 +552,7 @@ export function useBackClose({
     return () => {
       cancelWaitingPushRef.current?.()
       cancelWaitingPushRef.current = null
+      if (freshPushRef.current) freshPushes.delete(freshPushRef.current)
       if (!historyPushedRef.current) return
       const depth = depthRef.current
       const entry = entryRef.current

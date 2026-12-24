@@ -673,6 +673,29 @@ describe('useBackClose and the page under the sheet', () => {
     expect(reported).toEqual([broken])
   })
 
+  it.each([
+    ['after', false],
+    ['before', true],
+  ])(
+    'leaves no entry when that sheet, rendered %s the first, is closed by its button',
+    async (_, secondFirst) => {
+      window.history.replaceState(null, '', '/home')
+      window.history.pushState(null, '', '/venue')
+      render(<SwapSheets secondFirst={secondFirst} />)
+      await settle()
+      fireEvent.click(screen.getByText('swap'))
+      await settle()
+      expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+
+      fireEvent.click(screen.getByText('close second'))
+      await settle()
+      expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+      window.history.back()
+      await settle()
+      expect(window.location.pathname).toBe('/home')
+    },
+  )
+
   // The tests from here on load a second copy of the module, which takes over
   // the popstate listener: keep them last.
   // A reload while a sheet is open lands the new document on that sheet's

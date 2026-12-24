@@ -189,6 +189,40 @@ for (const name of ['Filters', 'Sort']) {
     await page.goBack()
     await expect(heading(page)).toHaveText('Start')
   })
+
+  test(`${name}, opened by the tap that closed a sheet, leaves no entry when its button closes it`, async ({
+    page,
+  }) => {
+    await openHome(page)
+    await openSheet(page)
+    await press(page, `Switch to ${name.toLowerCase()}`)
+    const next = page.getByRole('dialog', { name })
+    await page.waitForTimeout(300)
+    await expect(next).toBeVisible()
+    await expect.poll(() => depth(page)).toBe(1)
+
+    await press(page, `Close ${name}`)
+    await expect(next).toBeHidden()
+    await expect.poll(() => depth(page)).toBe(0)
+    await page.goBack()
+    await expect(heading(page)).toHaveText('Start')
+  })
+
+  test(`a sheet and ${name} over it, closed by one tap, leave no entries`, async ({
+    page,
+  }) => {
+    await openHome(page)
+    await openSheet(page)
+    await press(page, `Open ${name.toLowerCase()} too`)
+    await expect(page.getByRole('dialog', { name })).toBeVisible()
+    await expect.poll(() => depth(page)).toBe(2)
+
+    await press(page, 'Close everything')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect.poll(() => depth(page)).toBe(0)
+    await page.goBack()
+    await expect(heading(page)).toHaveText('Start')
+  })
 }
 
 test('a sheet opened and closed in quick succession leaves no entries', async ({

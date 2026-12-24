@@ -92,6 +92,22 @@ function Home({ go }: { go: Go }) {
       <button type="button" onClick={() => setSheet((open) => !open)}>
         Toggle sheet
       </button>
+      <button type="button" onClick={() => setFilters(true)}>
+        Open filters too
+      </button>
+      <button type="button" onClick={() => setSort(true)}>
+        Open sort too
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setSheet(false)
+          setFilters(false)
+          setSort(false)
+        }}
+      >
+        Close everything
+      </button>
       <Sheet name="Sort" open={sort} onClose={() => setSort(false)} />
       <Sheet
         name="Sheet"
