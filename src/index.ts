@@ -45,6 +45,39 @@ const OWN_POP_TIMEOUT_MS = 1000
 const pendingOwnPops = new Set<() => void>()
 const ownedDepths = new Map<object, number>()
 
+type PopListener = (event: PopStateEvent) => void
+type Shared = { listeners: Set<PopListener>; stopped: WeakSet<Event> }
+const SHARED_KEY = Symbol.for('present-day.back-stack.listeners')
+
+/**
+ * Everything here that listens for popstate, in the order it was added. They
+ * run from the one window listener this module adds when it loads. Chromium
+ * calls a window's listeners in the order they were added, capturing or not,
+ * so a listener added later could not keep a step from a router that was
+ * already listening. Kept on `window`, so overlays from an earlier copy of this
+ * module (hot reload) are still heard.
+ */
+function shared(): Shared {
+  const holder = window as unknown as Record<symbol, Shared | undefined>
+  holder[SHARED_KEY] ??= { listeners: new Set(), stopped: new WeakSet() }
+  return holder[SHARED_KEY]
+}
+
+/** Keeps the step from the listeners after this one, the app's included. */
+function stop(event: PopStateEvent) {
+  shared().stopped.add(event)
+  event.stopImmediatePropagation()
+}
+
+function onPopState(event: PopStateEvent) {
+  const { listeners, stopped } = shared()
+  skipStrayEntry(event)
+  for (const listener of [...listeners]) {
+    if (stopped.has(event)) return
+    if (listeners.has(listener)) listener(event)
+  }
+}
+
 function markPushed(
   pushedRef: MutableRefObject<boolean>,
   depth: number,
@@ -60,8 +93,8 @@ function markPushed(
  * The entry is a copy of the page's URL, so the router has nothing to restore;
  * if it saw the pop it would restore anyway, and that cancels a navigation the
  * same tap started (a row in a drawer that closes the drawer and opens a
- * profile). Overlay listeners are capturing and registered earlier, so they
- * still see the step and their depth checks still run.
+ * profile). Overlay listeners were added earlier, so they still see the step
+ * and their depth checks still run.
  *
  * With `rewritten`, the app rewrote the entry, and the entry below still has
  * the old URL: a param cleared to close the overlay would come back and reopen
@@ -100,17 +133,17 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
       )
       lastEntry = { href, depth: landing }
     }
-    if (window.location.href === href) event.stopImmediatePropagation()
+    if (window.location.href === href) stop(event)
   }
   const timer = window.setTimeout(() => release(), OWN_POP_TIMEOUT_MS)
   const release = () => {
     window.clearTimeout(timer)
-    window.removeEventListener('popstate', onPop, true)
+    shared().listeners.delete(onPop)
     navigation?.removeEventListener('currententrychange', onEntryChange)
     pendingOwnPops.delete(release)
   }
   pendingOwnPops.add(release)
-  window.addEventListener('popstate', onPop, true)
+  shared().listeners.add(onPop)
   if (count === 1) window.history.back()
   else window.history.go(-count)
 }
@@ -216,8 +249,7 @@ function leave(href: string) {
 }
 
 /**
- * Runs before every overlay's listener, since it is registered when the module
- * loads. Going forward means the step left this same page at a lower depth;
+ * Runs before every overlay's listener. Going forward means the step left this same page at a lower depth;
  * anything else, such as coming back from the page a drawer link opened, is
  * a step back. A forward step with nothing ahead steps back to where it came
  * from, or stays on the entry where the browser can't tell.
@@ -230,7 +262,7 @@ function skipStrayEntry(event: PopStateEvent) {
 
   if (leavingHref !== null) {
     if (href === leavingHref) {
-      event.stopImmediatePropagation()
+      stop(event)
       leave(href)
       return
     }
@@ -249,7 +281,7 @@ function skipStrayEntry(event: PopStateEvent) {
     depth < from.depth
   ) {
     loadedOnto = null
-    event.stopImmediatePropagation()
+    stop(event)
     leave(href)
     return
   }
@@ -258,7 +290,7 @@ function skipStrayEntry(event: PopStateEvent) {
   if (skipFromHref !== null) {
     const skippedOnSamePage = skipFromHref === href
     skipFromHref = null
-    if (skippedOnSamePage) event.stopImmediatePropagation()
+    if (skippedOnSamePage) stop(event)
   }
 
   if (depth === 0 || pendingOwnPops.size > 0) return
@@ -284,14 +316,14 @@ function installSkipStrayEntry() {
   const holder = window as unknown as Record<symbol, EventListener | undefined>
   const previous = holder[LISTENER_KEY]
   if (previous) window.removeEventListener('popstate', previous, true)
-  holder[LISTENER_KEY] = skipStrayEntry as EventListener
+  holder[LISTENER_KEY] = onPopState as EventListener
   lastEntry = {
     href: window.location.href,
     depth: backStackDepth(window.history.state),
   }
   loadedOnto = lastEntry.depth > 0 ? { ...lastEntry } : null
   leavingHref = null
-  window.addEventListener('popstate', skipStrayEntry, true)
+  window.addEventListener('popstate', onPopState, true)
 }
 
 installSkipStrayEntry()
@@ -403,7 +435,7 @@ export function useBackClose({
   useEffect(() => {
     if (!active) return
 
-    const onPopState = (event: PopStateEvent) => {
+    const onPop = (event: PopStateEvent) => {
       if (ignoreNextPopstateRef?.current) {
         ignoreNextPopstateRef.current = false
         return
@@ -425,8 +457,11 @@ export function useBackClose({
       onCloseRef.current()
     }
 
-    window.addEventListener('popstate', onPopState, true)
-    return () => window.removeEventListener('popstate', onPopState, true)
+    const { listeners } = shared()
+    listeners.add(onPop)
+    return () => {
+      listeners.delete(onPop)
+    }
   }, [active, ignoreNextPopstateRef])
 
   // popstate only fires once the browser has already shown the page under the
