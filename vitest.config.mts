@@ -7,6 +7,7 @@ export default defineConfig({
     environment: 'jsdom',
     // Lets Testing Library unmount each test's tree on its own.
     globals: true,
+    setupFiles: ['./test-setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
   },
 })
