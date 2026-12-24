@@ -138,9 +138,9 @@ let steppedThisTask = false
  */
 function giveUpEntry(depth: number) {
   const step = () => {
-    const above = liveEntriesAbove(depth) ?? []
-    popOwnEntry(depth + above.length, above.length + 1)
-    for (const live of above) live.giveUp()
+    const above = entriesAbove(depth)
+    popOwnEntry(depth + above.count, above.count + 1)
+    for (const live of above.live) live.giveUp()
   }
   if (steppedThisTask) waitingPushes.add(step)
   else step()
@@ -163,6 +163,28 @@ function liveEntriesAbove(depth: number): LiveEntry[] | null {
     else return null
   }
   return above
+}
+
+/**
+ * As liveEntriesAbove, and counting the entries of overlays that unmounted
+ * open, which go in the same step and are not pushed again. A closing overlay
+ * that waited for another's step back finds them above it: by then they are
+ * no longer live, and a step that left them there would land on one and close
+ * the open overlays over it.
+ */
+function entriesAbove(depth: number): { live: LiveEntry[]; count: number } {
+  const byDepth = new Map(
+    [...liveEntries.values()].map((live) => [live.depth, live]),
+  )
+  const top = backStackDepth(window.history.state)
+  const live: LiveEntry[] = []
+  for (let at = depth + 1; at <= top; at++) {
+    const entry = byDepth.get(at)
+    if (entry) live.push(entry)
+    else if (!unmountedEntries.has(at)) return { live: [], count: 0 }
+  }
+  for (let at = depth + 1; at <= top; at++) unmountedEntries.delete(at)
+  return { live, count: Math.max(0, top - depth) }
 }
 
 function runWaitingPushes() {
