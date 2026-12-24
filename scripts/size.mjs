@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 const BUDGETS = [{ code: "export * from './dist/index.js'", js: 2622 }]
 
 let over = false
-for (const { code, js } of BUDGETS) {
+for (const { code, js, css = 0 } of BUDGETS) {
   const { outputFiles } = await build({
     stdin: { contents: code, resolveDir: path.join(import.meta.dirname, '..') },
     bundle: true,
@@ -18,12 +18,20 @@ for (const { code, js } of BUDGETS) {
     outdir: '/',
     external: ['react'],
   })
-  const actual = outputFiles
-    .filter((file) => file.path.endsWith('.js'))
-    .reduce((sum, file) => sum + gzipSync(file.contents).length, 0)
-  if (actual > js) over = true
-  console.log(
-    `${actual > js ? 'OVER' : 'ok'}  ${actual} of ${js} bytes of .js: ${code}`,
-  )
+  const size = (extension) =>
+    outputFiles
+      .filter((file) => file.path.endsWith(extension))
+      .reduce((sum, file) => sum + gzipSync(file.contents).length, 0)
+  for (const [extension, budget] of [
+    ['.js', js],
+    ['.css', css],
+  ]) {
+    const actual = size(extension)
+    if (!actual && !budget) continue
+    if (actual > budget) over = true
+    console.log(
+      `${actual > budget ? 'OVER' : 'ok'}  ${actual} of ${budget} bytes of ${extension}: ${code}`,
+    )
+  }
 }
 if (over) process.exitCode = 1
