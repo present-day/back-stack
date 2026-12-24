@@ -19,15 +19,15 @@ function Sheet({ open, onOpenChange }) {
 
 Opening the overlay adds one history entry, a copy of the current URL. Back removes it and calls `onClose`. Closing the overlay any other way removes the entry itself, so the next Back is not swallowed. The router never sees these steps, so a tap that closes an overlay and navigates is not undone.
 
-| Option | Type | |
-|---|---|---|
-| `open` | `boolean` | Whether the overlay is open |
-| `onClose` | `() => void` | Called when Back closes the overlay |
-| `enabled` | `boolean` | `false` leaves history alone, for overlays whose open state is already in the URL. Default `true` |
-| `isDirty` | `() => boolean` | When true, Back keeps the overlay open and calls `onDirtyBack` instead |
-| `onDirtyBack` | `() => void` | Show your discard prompt here |
+| Option                   | Type                        |                                                                                                                                     |
+| ------------------------ | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `open`                   | `boolean`                   | Whether the overlay is open                                                                                                         |
+| `onClose`                | `() => void`                | Called when Back closes the overlay                                                                                                 |
+| `enabled`                | `boolean`                   | `false` leaves history alone, for overlays whose open state is already in the URL. Default `true`                                   |
+| `isDirty`                | `() => boolean`             | When true, Back keeps the overlay open and calls `onDirtyBack` instead                                                              |
+| `onDirtyBack`            | `() => void`                | Show your discard prompt here                                                                                                       |
 | `suppressHistoryBackRef` | `MutableRefObject<boolean>` | Set to `true` before closing an overlay because the app is navigating, so its entry is not removed and the navigation is not undone |
-| `ignoreNextPopstateRef` | `MutableRefObject<boolean>` | Set to `true` before a nested overlay drops its own entry, so this overlay stays open |
+| `ignoreNextPopstateRef`  | `MutableRefObject<boolean>` | Set to `true` before a nested overlay drops its own entry, so this overlay stays open                                               |
 
 With unsaved changes, browsers that let a page cancel the user's Back (Chromium's Navigation API, once the user has interacted) cancel it before anything moves, so a back swipe doesn't slide the overlay away just for the prompt to bring it back. Elsewhere, Back steps off the entry, which is put back before `onDirtyBack` runs.
 
