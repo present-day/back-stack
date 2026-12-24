@@ -1,18 +1,23 @@
 import { expect, type Page, test } from '@playwright/test'
-import { random, randomSeeds } from './helpers'
+import { atRest, finding, random, randomSeeds } from './helpers'
 
-/** Clicks each named button from the page, `gap` ms apart. */
+/**
+ * Clicks each named button from the page, `gap` ms apart. Returns the names,
+ * marking a button that an earlier click took away.
+ */
 const press = (page: Page, names: string[], gap: number) =>
   page.evaluate(
     async ([names, gap]) => {
+      const pressed: string[] = []
       for (const [index, name] of names.entries()) {
         if (index) await new Promise((resolve) => setTimeout(resolve, gap))
-        for (const button of document.querySelectorAll('button'))
-          if (button.textContent?.trim() === name) {
-            button.click()
-            break
-          }
+        const button = [...document.querySelectorAll('button')].find(
+          (button) => button.textContent?.trim() === name,
+        )
+        button?.click()
+        pressed.push(button ? name : `${name} (gone)`)
       }
+      return pressed
     },
     [names, gap] as const,
   )
@@ -37,47 +42,42 @@ function wrong({ heading, open, depth }: Awaited<ReturnType<typeof read>>) {
   return null
 }
 
-async function rest(page: Page, check: () => Promise<string | null>) {
-  let found: string | null = null
-  for (let calm = 0, reads = 0; calm < 3 && reads < 30; reads++) {
-    await page.waitForTimeout(50)
-    found = await check()
-    calm = found ? 0 : calm + 1
-  }
-  return found
-}
-
 for (const seed of randomSeeds()) {
   test(`random use, seed ${seed}`, async ({ page }, { project }) => {
     const { below, pick } = random(seed)
     const log: string[] = []
-    await page.goto('/start')
-    await page.getByRole('button', { name: 'Go home' }).click()
+    const rest = { calm: 3, every: 50, reads: 30 }
 
-    let found: string | null = null
-    for (let step = 0; step < 12 && !found; step++) {
-      const { open, buttons } = await read(page)
-      const back = below(10) < 3 && open > 0
-      if (back) {
-        log.push('Back')
-        await page.evaluate(() => history.back())
-      } else {
-        const names = Array.from({ length: below(3) === 0 ? 2 : 1 }, () =>
-          pick(buttons),
+    const found = await finding(async () => {
+      await page.goto('/start')
+      await page.getByRole('button', { name: 'Go home' }).click()
+
+      for (let step = 0; step < 12; step++) {
+        const { open, buttons } = await read(page)
+        const back = below(10) < 3 && open > 0
+        if (back) {
+          log.push('Back')
+          await page.evaluate(() => history.back())
+        } else {
+          const names = Array.from({ length: below(3) === 0 ? 2 : 1 }, () =>
+            pick(buttons),
+          )
+          const gap = pick([0, 0, 5, 30])
+          log.push((await press(page, names, gap)).join(`, ${gap}ms, `))
+        }
+        if (below(4) === 0 && step < 11) {
+          log.push('no wait')
+          await page.waitForTimeout(below(20))
+          if (!back) continue
+        }
+        const found = await atRest(
+          page,
+          async () => wrong(await read(page)),
+          rest,
         )
-        const gap = pick([0, 0, 5, 30])
-        log.push(names.join(`, ${gap}ms, `))
-        await press(page, names, gap)
+        if (found) return found
       }
-      if (below(4) === 0 && step < 11) {
-        log.push('no wait')
-        await page.waitForTimeout(below(20))
-        if (!back) continue
-      }
-      found = await rest(page, async () => wrong(await read(page)))
-    }
 
-    if (!found) {
       log.push('Close everything')
       await press(page, ['Close everything'], 0)
       for (let closes = 0; closes < 8; closes++) {
@@ -86,19 +86,27 @@ for (const seed of randomSeeds()) {
         await press(page, [closers[0]], 0)
         await page.waitForTimeout(120)
       }
-      found = await rest(page, async () => {
-        const { open, depth } = await read(page)
-        return open || depth ? `${open} open and ${depth} entries left` : null
-      })
-    }
-    if (!found) {
+      const left = await atRest(
+        page,
+        async () => {
+          const { open, depth } = await read(page)
+          return open || depth ? `${open} open and ${depth} entries left` : null
+        },
+        rest,
+      )
+      if (left) return left
+
       log.push('Back')
       await page.evaluate(() => history.back())
-      found = await rest(page, async () => {
-        const { heading } = await read(page)
-        return heading === 'Start' ? null : `Back stayed on "${heading}"`
-      })
-    }
+      return atRest(
+        page,
+        async () => {
+          const { heading } = await read(page)
+          return heading === 'Start' ? null : `Back stayed on "${heading}"`
+        },
+        rest,
+      )
+    })
     expect(
       found,
       `random use failed: seed ${seed} in ${project.name} ended ${found}: ${log.join(', ')}`,
