@@ -82,6 +82,7 @@ function Home({ go }: { go: Go }) {
   const [dirty, setDirty] = useState(false)
   const [filters, setFilters] = useState(false)
   const [sort, setSort] = useState(false)
+  const [panel, setPanel] = useState<'A' | 'B' | null>(null)
   const leavingRef = useRef(false)
   return (
     <>
@@ -98,6 +99,23 @@ function Home({ go }: { go: Go }) {
       <button type="button" onClick={() => setSort(true)}>
         Open sort too
       </button>
+      <button type="button" onClick={() => setSheet(false)}>
+        Close the sheet under
+      </button>
+      <button type="button" onClick={() => setPanel('A')}>
+        Open panel A
+      </button>
+      <button type="button" onClick={() => setPanel('B')}>
+        Swap to panel B
+      </button>
+      {panel && (
+        <Sheet
+          key={panel}
+          name={`Panel ${panel}`}
+          open
+          onClose={() => setPanel(null)}
+        />
+      )}
       <button
         type="button"
         onClick={() => {

@@ -130,21 +130,35 @@ function popClosingEntries() {
   runWaitingPushes()
 }
 
-type FreshPush = {
+type LiveEntry = {
   depth: number
-  /** Gives the entry up and pushes it again once the steps back have landed. */
-  pushAgain: () => void
+  /**
+   * Gives the entry up. An overlay that is staying open pushes it again once
+   * the steps back have landed.
+   */
+  giveUp: () => void
 }
 
-/**
- * Entries pushed in this task. An overlay that closes in the same render as
- * one of these opened, but after it, finds that entry on top of its own.
- */
-const freshPushes = new Set<FreshPush>()
+/** The entry of each open overlay, by the ref that says it is pushed. */
+const liveEntries = new Map<MutableRefObject<boolean>, LiveEntry>()
 
-function noteFreshPush(fresh: FreshPush) {
-  if (freshPushes.size === 0) queueMicrotask(() => freshPushes.clear())
-  freshPushes.add(fresh)
+/**
+ * The open overlays whose entries sit on top of the one at `depth`, lowest
+ * first. A step back off that entry would land on it and close them, so their
+ * entries go in the same step and are pushed again once it has landed. Null
+ * when an entry among them is not one to give up.
+ */
+function liveEntriesAbove(depth: number): LiveEntry[] | null {
+  const byDepth = new Map(
+    [...liveEntries.values()].map((live) => [live.depth, live]),
+  )
+  const above: LiveEntry[] = []
+  for (let at = depth + 1; at <= backStackDepth(window.history.state); at++) {
+    const live = byDepth.get(at)
+    if (live) above.push(live)
+    else if (!closingDepths.has(at)) return null
+  }
+  return above
 }
 
 function runWaitingPushes() {
@@ -184,8 +198,12 @@ function markPushed(
   pushed: boolean,
 ) {
   pushedRef.current = pushed
-  if (pushed) ownedDepths.set(pushedRef, depth)
-  else ownedDepths.delete(pushedRef)
+  if (pushed) {
+    ownedDepths.set(pushedRef, depth)
+  } else {
+    ownedDepths.delete(pushedRef)
+    liveEntries.delete(pushedRef)
+  }
 }
 
 /**
@@ -296,8 +314,25 @@ function popUnmountedEntries() {
     let count = 0
     while (unmountedEntries.has(depth - count)) count++
     popOwnEntry(depth, count, !isMarked(pushed))
+  } else {
+    popUnderLiveEntries()
   }
   unmountedEntries.clear()
+}
+
+/**
+ * An overlay that mounted open in the render another unmounted in has pushed
+ * its entry on top of the unmounted one's.
+ */
+function popUnderLiveEntries() {
+  const depth = Math.max(...unmountedEntries.keys())
+  if (unmountedEntries.get(depth)?.pathname !== window.location.pathname) return
+  const above = liveEntriesAbove(depth)
+  if (!above?.length) return
+  let count = above.length
+  while (unmountedEntries.has(depth + above.length - count)) count++
+  popOwnEntry(depth + above.length, count)
+  for (const live of above) live.giveUp()
 }
 
 function queueUnmountPop(depth: number, entry: PushedEntry) {
@@ -472,7 +507,6 @@ export function useBackClose({
     null,
   )
   const cancelWaitingPushRef = useRef<(() => void) | null>(null)
-  const freshPushRef = useRef<FreshPush | null>(null)
 
   const isDirtyRef = useRef(isDirty)
   isDirtyRef.current = isDirty
@@ -493,14 +527,15 @@ export function useBackClose({
         depthRef.current = backStackDepth(window.history.state) + 1
         entryRef.current = pushSentinel(depthRef.current)
         markPushed(historyPushedRef, depthRef.current, true)
-        freshPushRef.current = {
+        liveEntries.set(historyPushedRef, {
           depth: depthRef.current,
-          pushAgain: () => {
+          giveUp: () => {
             markPushed(historyPushedRef, depthRef.current, false)
+            // Unmounting with the overlay under it, which is closing.
+            if (pendingUnmountPopRef.current) return
             cancelWaitingPushRef.current = pushWhenPopsLand(push)
           },
-        }
-        noteFreshPush(freshPushRef.current)
+        })
       }
       cancelWaitingPushRef.current = pushWhenPopsLand(push)
     }
@@ -508,7 +543,6 @@ export function useBackClose({
     if (!active) {
       cancelWaitingPushRef.current?.()
       cancelWaitingPushRef.current = null
-      if (freshPushRef.current) freshPushes.delete(freshPushRef.current)
     }
 
     if (
@@ -520,21 +554,11 @@ export function useBackClose({
       if (suppressHistoryBackRef?.current) {
         suppressHistoryBackRef.current = false
       } else {
-        // Overlays that opened in this render, before this effect ran, have
-        // their entries on top of this one. A step back would land on this
-        // entry and close them, so their entries go too and are pushed again
-        // once the step has landed.
-        const above = [...freshPushes].filter(
-          (fresh) => fresh.depth > depthRef.current,
-        )
-        const top = backStackDepth(window.history.state)
+        const above = liveEntriesAbove(depthRef.current)
         queueClose(depthRef.current)
-        if (above.length > 0 && top === depthRef.current + above.length) {
-          for (const fresh of above) {
-            freshPushes.delete(fresh)
-            queueClose(fresh.depth)
-            fresh.pushAgain()
-          }
+        for (const live of above ?? []) {
+          queueClose(live.depth)
+          live.giveUp()
         }
       }
     }
@@ -552,7 +576,6 @@ export function useBackClose({
     return () => {
       cancelWaitingPushRef.current?.()
       cancelWaitingPushRef.current = null
-      if (freshPushRef.current) freshPushes.delete(freshPushRef.current)
       if (!historyPushedRef.current) return
       const depth = depthRef.current
       const entry = entryRef.current

@@ -208,6 +208,27 @@ for (const name of ['Filters', 'Sort']) {
     await expect(heading(page)).toHaveText('Start')
   })
 
+  test(`${name} stays open when the sheet under it closes, and leaves no entry behind`, async ({
+    page,
+  }) => {
+    await openHome(page)
+    await openSheet(page)
+    await press(page, `Open ${name.toLowerCase()} too`)
+    const over = page.getByRole('dialog', { name })
+    await expect.poll(() => depth(page)).toBe(2)
+
+    await press(page, 'Close the sheet under')
+    await expect.poll(() => depth(page)).toBe(1)
+    await page.waitForTimeout(300)
+    await expect(over).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+
+    await press(page, `Close ${name}`)
+    await expect.poll(() => depth(page)).toBe(0)
+    await page.goBack()
+    await expect(heading(page)).toHaveText('Start')
+  })
+
   test(`a sheet and ${name} over it, closed by one tap, leave no entries`, async ({
     page,
   }) => {
@@ -243,6 +264,25 @@ test('a sheet opened and closed in quick succession leaves no entries', async ({
   })
   expect(Math.max(...depths)).toBeGreaterThan(0)
   await expect(sheet(page)).toBeHidden()
+  await expect.poll(() => depth(page)).toBe(0)
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Start')
+})
+
+test('a panel that mounts as another unmounts stays open and leaves no entry behind', async ({
+  page,
+}) => {
+  await openHome(page)
+  await press(page, 'Open panel A')
+  await expect.poll(() => depth(page)).toBe(1)
+  await press(page, 'Swap to panel B')
+  const panel = page.getByRole('dialog', { name: 'Panel B' })
+  await page.waitForTimeout(300)
+  await expect(panel).toBeVisible()
+  await expect.poll(() => depth(page)).toBe(1)
+
+  await press(page, 'Close Panel B')
+  await expect(panel).toBeHidden()
   await expect.poll(() => depth(page)).toBe(0)
   await page.goBack()
   await expect(heading(page)).toHaveText('Start')
