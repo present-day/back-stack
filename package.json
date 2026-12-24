@@ -36,7 +36,8 @@
     "test:watch": "vitest",
     "test:size": "node scripts/size.mjs",
     "test:package": "node scripts/package.mjs",
-    "test:e2e": "playwright test --config e2e"
+    "test:e2e": "playwright test --config e2e",
+    "test:nightly": "NIGHTLY=1 playwright test --config e2e"
   },
   "keywords": [
     "react",
