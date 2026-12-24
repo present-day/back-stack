@@ -99,6 +99,32 @@ function Harness() {
   )
 }
 
+function StackedPair() {
+  const [shown, setShown] = useState(true)
+  return (
+    <>
+      <button type="button" onClick={() => setShown(false)}>
+        unmount both
+      </button>
+      {shown && <Sheet name="outer" open onClose={() => {}} />}
+      {shown && <Sheet name="inner" open onClose={() => {}} />}
+    </>
+  )
+}
+
+function LowerGoes() {
+  const [lower, setLower] = useState(true)
+  return (
+    <>
+      <button type="button" onClick={() => setLower(false)}>
+        unmount lower
+      </button>
+      {lower && <Sheet name="outer" open onClose={() => {}} />}
+      <Sheet name="inner" open onClose={() => {}} />
+    </>
+  )
+}
+
 describe('useBackClose', () => {
   it('back closes the sheet and stays on the page', async () => {
     window.history.replaceState(null, '', '/venue')
@@ -235,18 +261,6 @@ describe('useBackClose and the page under the sheet', () => {
 
   it('drops every entry when stacked sheets unmount together, so the next back navigates', async () => {
     window.history.replaceState(null, '', '/venue')
-    function StackedPair() {
-      const [shown, setShown] = useState(true)
-      return (
-        <>
-          <button type="button" onClick={() => setShown(false)}>
-            unmount both
-          </button>
-          {shown && <Sheet name="outer" open onClose={() => {}} />}
-          {shown && <Sheet name="inner" open onClose={() => {}} />}
-        </>
-      )
-    }
     render(<StackedPair />)
     expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
 
@@ -430,18 +444,6 @@ describe('useBackClose and the page under the sheet', () => {
 
   it('keeps its entry when only the sheet below it unmounts', async () => {
     window.history.replaceState(null, '', '/venue')
-    function LowerGoes() {
-      const [lower, setLower] = useState(true)
-      return (
-        <>
-          <button type="button" onClick={() => setLower(false)}>
-            unmount lower
-          </button>
-          {lower && <Sheet name="outer" open onClose={() => {}} />}
-          <Sheet name="inner" open onClose={() => {}} />
-        </>
-      )
-    }
     render(<LowerGoes />)
     fireEvent.click(screen.getByText('unmount lower'))
     await settle()
