@@ -33,13 +33,13 @@ With unsaved changes, browsers that let a page cancel the user's Back (Chromium'
 
 Overlays stack. Each entry records how many overlay entries sit below it (`backStackDepth(history.state)`), and Back closes the top overlay only.
 
-An overlay that closes by its own button steps back off its entry, and that step is kept from the page's other `popstate` listeners, so a router doesn't act on it. Code that keeps its own history entries next to the overlays' can still hear every step:
+An overlay that closes by its own button steps back off its entry, and that step is kept from the page's other `popstate` listeners, so a router doesn't act on it. Code that keeps its own history entries next to the overlays' can still hear them. The one step it doesn't hear is onto an entry no overlay owns any more, which the package steps past:
 
 ```ts
 import { onHistoryStep } from '@present-day/back-stack'
 
 const stopHearing = onHistoryStep((event) => {
-  // every popstate, the overlays' own steps included
+  // each popstate, the overlays' own steps included
 })
 ```
 

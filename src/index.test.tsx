@@ -663,6 +663,22 @@ describe('useBackClose and the page under the sheet', () => {
     }
   })
 
+  it('does not call an onHistoryStep listener that an earlier one removed during the step', async () => {
+    window.history.replaceState(null, '', '/venue')
+    window.history.pushState(null, '', '/next')
+    const second = vi.fn()
+    const stopFirst = onHistoryStep(() => stopSecond())
+    const stopSecond = onHistoryStep(second)
+    try {
+      window.history.back()
+      await settle()
+      expect(second).not.toHaveBeenCalled()
+    } finally {
+      stopFirst()
+      stopSecond()
+    }
+  })
+
   it('keeps the middle sheet of three open when the other two close together', async () => {
     window.history.replaceState(null, '', '/home')
     window.history.pushState(null, '', '/venue')

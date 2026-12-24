@@ -181,9 +181,12 @@ function report(error: unknown) {
 }
 
 /**
- * Hears every step through history, including an overlay's own step off its
+ * Hears the steps through history, including an overlay's own step off its
  * entry, which is kept from every other `popstate` listener on the page. Runs
  * before the overlays hear the step. Returns a function that stops listening.
+ *
+ * Not heard: a step onto an entry no overlay owns any more, which this package
+ * steps past. The step that follows it is.
  *
  * For code that keeps its own entries next to the overlays', such as a stack
  * of sheets in the URL.
@@ -208,7 +211,9 @@ function onPopState(event: PopStateEvent) {
     }
   }
   if (!stopped.has(event))
-    for (const listener of [...stepListeners]) hear(listener)
+    for (const listener of [...stepListeners]) {
+      if (stepListeners.has(listener)) hear(listener)
+    }
   for (const listener of [...listeners]) {
     if (stopped.has(event)) break
     if (listeners.has(listener)) hear(listener)
