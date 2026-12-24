@@ -101,7 +101,11 @@ for (const seed of randomSeeds()) {
       return atRest(
         page,
         async () => {
-          const { heading } = await read(page)
+          // Not `read`: the page may be between documents, where it throws.
+          const heading = await page
+            .locator('h1')
+            .textContent({ timeout: 1000 })
+            .catch(() => null)
           return heading === 'Start' ? null : `Back stayed on "${heading}"`
         },
         rest,
