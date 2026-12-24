@@ -1,0 +1,181 @@
+import { expect, type Page, test } from '@playwright/test'
+
+const sheet = (page: Page) => page.getByRole('dialog', { name: 'Sheet' })
+const details = (page: Page) => page.getByRole('dialog', { name: 'Details' })
+const heading = (page: Page) => page.getByRole('heading', { level: 1 })
+const routerPops = (page: Page) => page.getByLabel('Router pops')
+/** Open overlays the current history entry records. */
+const depth = (page: Page) => page.evaluate(() => window.overlayDepth())
+const press = (page: Page, name: string) =>
+  page.getByRole('button', { name, exact: true }).click()
+
+/**
+ * Back, without waiting for it: Chromium lets the page cancel the step when
+ * there are unsaved changes, and then goBack never settles.
+ */
+function pressBack(page: Page) {
+  page.goBack().catch(() => {})
+}
+
+/** Home, reached from another page, so leaving it with Back shows. */
+async function openHome(page: Page) {
+  await page.goto('/start')
+  await press(page, 'Go home')
+  await expect(heading(page)).toHaveText('Home')
+}
+
+async function openSheet(page: Page) {
+  await press(page, 'Open sheet')
+  await expect(sheet(page)).toBeVisible()
+  await expect.poll(() => depth(page)).toBe(1)
+}
+
+test('Back closes the sheet and stays on the page', async ({ page }) => {
+  await openHome(page)
+  await openSheet(page)
+  await page.goBack()
+  await expect(sheet(page)).toBeHidden()
+  await expect(heading(page)).toHaveText('Home')
+  await expect(routerPops(page)).toHaveText('1')
+})
+
+test('a sheet closed by its button leaves no entry, and the router sees nothing', async ({
+  page,
+}) => {
+  await openHome(page)
+  await openSheet(page)
+  await press(page, 'Close Sheet')
+  await expect(sheet(page)).toBeHidden()
+  await expect.poll(() => depth(page)).toBe(0)
+  await expect(routerPops(page)).toHaveText('0')
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Start')
+})
+
+test('stacked sheets close one at a time, top first', async ({ page }) => {
+  await openHome(page)
+  await openSheet(page)
+  await press(page, 'Open details')
+  await expect(details(page)).toBeVisible()
+  await expect.poll(() => depth(page)).toBe(2)
+
+  await page.goBack()
+  await expect(details(page)).toBeHidden()
+  await expect(sheet(page)).toBeVisible()
+  await page.goBack()
+  await expect(sheet(page)).toBeHidden()
+  await expect(heading(page)).toHaveText('Home')
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Start')
+})
+
+test('closing the top sheet by its button keeps the one under it open', async ({
+  page,
+}) => {
+  await openHome(page)
+  await openSheet(page)
+  await press(page, 'Open details')
+  await press(page, 'Close Details')
+  await expect(details(page)).toBeHidden()
+  await expect.poll(() => depth(page)).toBe(1)
+  await expect(sheet(page)).toBeVisible()
+  await page.goBack()
+  await expect(sheet(page)).toBeHidden()
+  await expect(heading(page)).toHaveText('Home')
+})
+
+test('Back asks before closing a sheet with unsaved changes', async ({
+  page,
+}) => {
+  await openHome(page)
+  await openSheet(page)
+  await page.getByLabel('Unsaved changes').check()
+  const prompt = page.getByRole('alertdialog', { name: 'Discard changes?' })
+
+  pressBack(page)
+  await expect(prompt).toBeVisible()
+  await expect(sheet(page)).toBeVisible()
+  await press(page, 'Keep editing')
+  await expect(prompt).toBeHidden()
+  pressBack(page)
+  await expect(prompt).toBeVisible()
+  await expect(sheet(page)).toBeVisible()
+  await expect(heading(page)).toHaveText('Home')
+
+  await press(page, 'Discard')
+  await expect(sheet(page)).toBeHidden()
+  await expect(heading(page)).toHaveText('Home')
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Start')
+})
+
+test('one Back returns from a page that a link in the sheet opened', async ({
+  page,
+}) => {
+  await openHome(page)
+  await openSheet(page)
+  await press(page, 'Go to the other page')
+  await expect(heading(page)).toHaveText('Other')
+
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Home')
+  await expect(sheet(page)).toBeHidden()
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Start')
+})
+
+test('a sheet that closes because the app is navigating does not undo it', async ({
+  page,
+}) => {
+  await openHome(page)
+  await openSheet(page)
+  await press(page, 'Close and go to the other page')
+  await expect(heading(page)).toHaveText('Other')
+  // Long enough for a stray step back to have landed.
+  await page.waitForTimeout(300)
+  await expect(heading(page)).toHaveText('Other')
+
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Home')
+  await expect(sheet(page)).toBeHidden()
+})
+
+test('after a reload with a sheet open, one Back leaves the page', async ({
+  page,
+}) => {
+  await openHome(page)
+  await openSheet(page)
+  await page.reload()
+  await expect(heading(page)).toHaveText('Home')
+  await expect(sheet(page)).toBeHidden()
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Start')
+})
+
+test('Forward after Back closed a sheet stays on the page', async ({
+  page,
+}) => {
+  await openHome(page)
+  await openSheet(page)
+  await page.goBack()
+  await expect(sheet(page)).toBeHidden()
+  await page.goForward()
+  // Long enough for the step off the entry no sheet owns.
+  await page.waitForTimeout(300)
+  await expect(heading(page)).toHaveText('Home')
+  await expect(sheet(page)).toBeHidden()
+})
+
+test('a sheet opened and closed in quick succession leaves no entries', async ({
+  page,
+}) => {
+  await openHome(page)
+  const toggle = page.getByRole('button', { name: 'Toggle sheet' })
+  await toggle.evaluate((button: HTMLButtonElement) => {
+    for (let i = 0; i < 6; i++) button.click()
+  })
+  await expect(sheet(page)).toBeHidden()
+  await expect.poll(() => depth(page)).toBe(0)
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Start')
+})
