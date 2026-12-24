@@ -36,6 +36,115 @@ function Sheet({
   ) : null
 }
 
+function SwapSheets({ secondFirst = false }: { secondFirst?: boolean }) {
+  const [shown, setShown] = useState<'first' | 'second' | null>('first')
+  const sheet = (name: 'first' | 'second') => (
+    <Sheet
+      key={name}
+      name={name}
+      open={shown === name}
+      onClose={() => setShown(null)}
+    />
+  )
+  return (
+    <>
+      {secondFirst
+        ? [sheet('second'), sheet('first')]
+        : [sheet('first'), sheet('second')]}
+      <button type="button" onClick={() => setShown('second')}>
+        swap
+      </button>
+    </>
+  )
+}
+
+function MountSwap() {
+  const [shown, setShown] = useState<'A' | 'B' | null>('A')
+  return (
+    <>
+      {shown && (
+        <Sheet key={shown} name={shown} open onClose={() => setShown(null)} />
+      )}
+      <button type="button" onClick={() => setShown('B')}>
+        swap
+      </button>
+      <button type="button" onClick={() => setShown(null)}>
+        close
+      </button>
+    </>
+  )
+}
+
+function ThreeSheets() {
+  const [open, setOpen] = useState(['1', '2', '3'])
+  return (
+    <>
+      {['1', '2', '3'].map((name) => (
+        <Sheet
+          key={name}
+          name={name}
+          open={open.includes(name)}
+          onClose={() => setOpen((names) => names.filter((n) => n !== name))}
+        />
+      ))}
+      <button type="button" onClick={() => setOpen(['2'])}>
+        close outer two
+      </button>
+    </>
+  )
+}
+
+function SheetWithDrawer() {
+  const [open, setOpen] = useState(true)
+  return (
+    <>
+      <Sheet name="lower" open={open} onClose={() => setOpen(false)} />
+      {open && <Sheet name="drawer" open onClose={() => {}} />}
+    </>
+  )
+}
+
+function DirtyOverSheet({ onDirtyBack }: { onDirtyBack: () => void }) {
+  const [lower, setLower] = useState(true)
+  useBackClose({ open: lower, onClose: () => setLower(false) })
+  useBackClose({
+    open: true,
+    onClose: () => {},
+    isDirty: () => true,
+    onDirtyBack,
+  })
+  return (
+    <button type="button" onClick={() => setLower(false)}>
+      close lower
+    </button>
+  )
+}
+
+function UnmountAndClose() {
+  const [shown, setShown] = useState(true)
+  return (
+    <>
+      {shown && <Sheet name="lower" open onClose={() => {}} />}
+      <Sheet name="upper" open={shown} onClose={() => setShown(false)} />
+      <button type="button" onClick={() => setShown(false)}>
+        drop both
+      </button>
+    </>
+  )
+}
+
+function TwoSheets({
+  closeFirst,
+  closeSecond,
+}: {
+  closeFirst: () => void
+  closeSecond: () => void
+}) {
+  useBackClose({ open: true, onClose: closeFirst })
+  useBackClose({ open: true, onClose: closeSecond })
+  return null
+}
+
 /** jsdom has no Navigation API: one whose entries keep their key when rewritten. */
 function installNavigation() {
   const { pushState, replaceState, back, go } = window.history
@@ -442,13 +551,108 @@ describe('useBackClose and the page under the sheet', () => {
     back.mockRestore()
   })
 
-  it('keeps its entry when only the sheet below it unmounts', async () => {
+  it('keeps the sheet above open, on one entry, when the sheet below it unmounts', async () => {
     window.history.replaceState(null, '', '/venue')
     render(<LowerGoes />)
     fireEvent.click(screen.getByText('unmount lower'))
     await settle()
 
+    expect(screen.getByText('inner sheet')).toBeTruthy()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+    window.history.back()
+    await settle()
+    expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+  })
+
+  it('keeps a sheet open that mounts as another unmounts, and leaves no entry when it closes', async () => {
+    window.history.replaceState(null, '', '/home')
+    window.history.pushState(null, '', '/venue')
+    render(<MountSwap />)
+    await settle()
+    fireEvent.click(screen.getByText('swap'))
+    await settle()
+    expect(screen.getByText('B sheet')).toBeTruthy()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+
+    fireEvent.click(screen.getByText('close'))
+    await settle()
+    expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+    window.history.back()
+    await settle()
+    expect(window.location.pathname).toBe('/home')
+  })
+
+  it('leaves no entry when a sheet closes and the drawer over it unmounts with it', async () => {
+    window.history.replaceState(null, '', '/home')
+    window.history.pushState(null, '', '/venue')
+    render(<SheetWithDrawer />)
+    await settle()
     expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+
+    fireEvent.click(screen.getByText('close lower'))
+    await settle()
+    await settle()
+    expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+    window.history.back()
+    await settle()
+    expect(window.location.pathname).toBe('/home')
+  })
+
+  it('does not ask again when the sheet under one that refused Back closes', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const onDirtyBack = vi.fn()
+    render(<DirtyOverSheet onDirtyBack={onDirtyBack} />)
+    await settle()
+    window.history.back()
+    await settle()
+    expect(onDirtyBack).toHaveBeenCalledTimes(1)
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+
+    fireEvent.click(screen.getByText('close lower'))
+    await settle()
+    await settle()
+    expect(onDirtyBack).toHaveBeenCalledTimes(1)
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+  })
+
+  it('leaves no entry when one sheet unmounts as the one over it closes, however late the step back lands', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<UnmountAndClose />)
+    await settle()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+    const { back, go } = window.history
+    const late =
+      <Args extends unknown[]>(step: (...args: Args) => void) =>
+      (...args: Args) =>
+        void setTimeout(() => step.apply(window.history, args), 5)
+    window.history.back = late(back)
+    window.history.go = late(go)
+    try {
+      fireEvent.click(screen.getByText('drop both'))
+      await settle()
+      await settle()
+      await settle()
+    } finally {
+      Object.assign(window.history, { back, go })
+    }
+    expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+  })
+
+  it('keeps the middle sheet of three open when the other two close together', async () => {
+    window.history.replaceState(null, '', '/home')
+    window.history.pushState(null, '', '/venue')
+    render(<ThreeSheets />)
+    await settle()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(3)
+
+    fireEvent.click(screen.getByText('close outer two'))
+    await settle()
+    expect(screen.getByText('2 sheet')).toBeTruthy()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+    window.history.back()
+    await settle()
+    expect(screen.queryByText('2 sheet')).toBeNull()
+    expect(window.location.pathname).toBe('/venue')
   })
 
   it('leaves a newer sheet open when the entry of one that unmounted was replaced before its step back', async () => {
@@ -590,6 +794,80 @@ describe('useBackClose and the page under the sheet', () => {
     expect(screen.getByText('outer sheet')).toBeTruthy()
     expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
   })
+  it.each([
+    ['after', false],
+    ['before', true],
+  ])(
+    'keeps a sheet open that opens as another closes, rendered %s it',
+    async (_, secondFirst) => {
+      window.history.replaceState(null, '', '/home')
+      window.history.pushState(null, '', '/venue')
+      render(<SwapSheets secondFirst={secondFirst} />)
+      await settle()
+
+      fireEvent.click(screen.getByText('swap'))
+      await settle()
+      expect(screen.queryByText('first sheet')).toBeNull()
+      expect(screen.getByText('second sheet')).toBeTruthy()
+
+      window.history.back()
+      await settle()
+      await settle()
+      expect(screen.queryByText('second sheet')).toBeNull()
+      expect(window.location.pathname).toBe('/venue')
+      expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+    },
+  )
+
+  it("still closes the other overlays when one overlay's onClose throws", async () => {
+    const reported: unknown[] = []
+    const onError = (event: ErrorEvent) => {
+      reported.push(event.error)
+      event.preventDefault()
+    }
+    window.addEventListener('error', onError)
+    const closedSecond = vi.fn()
+    const broken = new Error('first onClose failed')
+    const closeFirst = () => {
+      throw broken
+    }
+    render(<TwoSheets closeFirst={closeFirst} closeSecond={closedSecond} />)
+    await settle()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+
+    window.history.go(-2)
+    await settle()
+    window.removeEventListener('error', onError)
+
+    expect(closedSecond).toHaveBeenCalledTimes(1)
+    expect(reported).toEqual([broken])
+  })
+
+  it.each([
+    ['after', false],
+    ['before', true],
+  ])(
+    'leaves no entry when that sheet, rendered %s the first, is closed by its button',
+    async (_, secondFirst) => {
+      window.history.replaceState(null, '', '/home')
+      window.history.pushState(null, '', '/venue')
+      render(<SwapSheets secondFirst={secondFirst} />)
+      await settle()
+      fireEvent.click(screen.getByText('swap'))
+      await settle()
+      expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+
+      fireEvent.click(screen.getByText('close second'))
+      await settle()
+      expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+      window.history.back()
+      await settle()
+      expect(window.location.pathname).toBe('/home')
+    },
+  )
+
+  // The tests from here on load a second copy of the module, which takes over
+  // the popstate listener: keep them last.
   // A reload while a sheet is open lands the new document on that sheet's
   // entry, with no sheet open to own it.
   async function reloadOnLeftEntries(sheets: number) {

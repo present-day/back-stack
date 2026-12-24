@@ -35,14 +35,18 @@ Overlays stack. Each entry records how many overlay entries sit below it (`backS
 
 Entries an overlay leaves behind, such as when a link inside a drawer navigates without closing it, are skipped on the way back and forward. After a reload with an overlay open, the first Back leaves the page rather than landing on the page's own entry.
 
-Load one copy of the package per app. Its history listener is kept on `window` under a shared key, and a second copy would replace it.
+Load one copy of the package per app. Its history listener is kept on `window` under a shared key, and a second copy would replace it. Import it in code that runs when the app starts: Chromium calls `popstate` listeners in the order they were added, so a router that was listening before this package loaded still sees the steps it would otherwise hide.
 
 ## Development
 
 ```bash
 bun run test
 bun run build
+bun run test:size   # gzipped size against its budget
+bun run test:e2e    # Chromium, Firefox and WebKit, against the build
 ```
+
+The browser tests need Playwright's browsers (`bunx playwright install`), or run in the `mcr.microsoft.com/playwright` image that CI uses.
 
 ## Publishing (maintainers)
 

@@ -42,8 +42,154 @@ const CARRIED_KEY = '__sheetBackCloseCarried'
 const LOAD_ID = Math.random().toString(36).slice(2)
 let entryCount = 0
 const OWN_POP_TIMEOUT_MS = 1000
-const pendingOwnPops = new Set<() => void>()
-const ownedDepths = new Map<object, number>()
+
+type PopListener = (event: PopStateEvent) => void
+type LiveEntry = {
+  depth: number
+  /**
+   * Gives the entry up. An overlay that is staying open pushes it again once
+   * the steps back have landed.
+   */
+  giveUp: () => void
+}
+
+type Shared = {
+  listeners: Set<PopListener>
+  stopped: WeakSet<Event>
+  /** Steps back this package asked for that have not landed yet. */
+  pendingOwnPops: Set<() => void>
+  /** The depth of each open overlay's entry. */
+  ownedDepths: Map<object, number>
+  /** Overlays waiting for those steps to land before they push an entry. */
+  waitingPushes: Set<() => void>
+  /** The entry of each open overlay, by the ref that says it is pushed. */
+  liveEntries: Map<MutableRefObject<boolean>, LiveEntry>
+}
+const SHARED_KEY = Symbol.for('present-day.back-stack.listeners')
+
+/**
+ * Everything here that listens for popstate, in the order it was added. They
+ * run from the one window listener this module adds when it loads. Chromium
+ * calls a window's listeners in the order they were added, capturing or not,
+ * so a listener added later could not keep a step from a router that was
+ * already listening. Kept on `window` with the entries and steps they wait on,
+ * so overlays from an earlier copy of this module (hot reload) are still heard.
+ */
+const createShared = (): Shared => ({
+  listeners: new Set(),
+  stopped: new WeakSet(),
+  pendingOwnPops: new Set(),
+  ownedDepths: new Map(),
+  waitingPushes: new Set(),
+  liveEntries: new Map(),
+})
+const holder =
+  typeof window === 'undefined'
+    ? {}
+    : (window as unknown as Record<symbol, Shared | undefined>)
+// An earlier copy may have made it before it had every field.
+const shared = Object.assign(holder[SHARED_KEY] ?? {}, {
+  ...createShared(),
+  ...holder[SHARED_KEY],
+})
+holder[SHARED_KEY] = shared
+const {
+  listeners,
+  stopped,
+  pendingOwnPops,
+  ownedDepths,
+  waitingPushes,
+  liveEntries,
+} = shared
+
+/** Keeps the step from the listeners after this one, the app's included. */
+function stop(event: PopStateEvent) {
+  stopped.add(event)
+  event.stopImmediatePropagation()
+}
+
+/**
+ * Runs `push` once no step back is waited on. A step back lands after an entry
+ * pushed meanwhile, and it is measured from where it was asked for: an overlay
+ * that opens as another closes would see its own entry left behind and take
+ * that for Back.
+ */
+function pushWhenPopsLand(push: () => void): () => void {
+  if (pendingOwnPops.size === 0) {
+    push()
+    return () => {}
+  }
+  waitingPushes.add(push)
+  return () => waitingPushes.delete(push)
+}
+
+/** Whether this task has asked for a step back. */
+let steppedThisTask = false
+
+/**
+ * Steps back off a closing overlay's entry, and off those of the open overlays
+ * above it, which push theirs again. At once, unless another overlay stepped
+ * back in this task: WebKit runs two `history.back()` calls made in one task
+ * as a single step, which would leave an entry behind.
+ */
+function giveUpEntry(depth: number) {
+  const step = () => {
+    const above = liveEntriesAbove(depth) ?? []
+    popOwnEntry(depth + above.length, above.length + 1)
+    for (const live of above) live.giveUp()
+  }
+  if (steppedThisTask) waitingPushes.add(step)
+  else step()
+}
+
+/**
+ * The open overlays whose entries sit on top of the one at `depth`, lowest
+ * first. A step back off that entry would land on it and close them, so their
+ * entries go in the same step and are pushed again once it has landed. Null
+ * when an entry among them is not one to give up.
+ */
+function liveEntriesAbove(depth: number): LiveEntry[] | null {
+  const byDepth = new Map(
+    [...liveEntries.values()].map((live) => [live.depth, live]),
+  )
+  const above: LiveEntry[] = []
+  for (let at = depth + 1; at <= backStackDepth(window.history.state); at++) {
+    const live = byDepth.get(at)
+    if (live) above.push(live)
+    else return null
+  }
+  return above
+}
+
+function runWaitingPushes() {
+  for (const waiting of [...waitingPushes]) {
+    if (pendingOwnPops.size > 0) return
+    if (waitingPushes.delete(waiting)) waiting()
+  }
+}
+
+function report(error: unknown) {
+  if (typeof window.reportError === 'function') window.reportError(error)
+  else
+    setTimeout(() => {
+      throw error
+    })
+}
+
+function onPopState(event: PopStateEvent) {
+  skipStrayEntry(event)
+  for (const listener of [...listeners]) {
+    if (stopped.has(event)) break
+    if (!listeners.has(listener)) continue
+    try {
+      listener(event)
+    } catch (error) {
+      // One overlay's onClose throwing must not keep the others open.
+      report(error)
+    }
+  }
+  runWaitingPushes()
+}
 
 function markPushed(
   pushedRef: MutableRefObject<boolean>,
@@ -51,8 +197,12 @@ function markPushed(
   pushed: boolean,
 ) {
   pushedRef.current = pushed
-  if (pushed) ownedDepths.set(pushedRef, depth)
-  else ownedDepths.delete(pushedRef)
+  if (pushed) {
+    ownedDepths.set(pushedRef, depth)
+  } else {
+    ownedDepths.delete(pushedRef)
+    liveEntries.delete(pushedRef)
+  }
 }
 
 /**
@@ -60,8 +210,8 @@ function markPushed(
  * The entry is a copy of the page's URL, so the router has nothing to restore;
  * if it saw the pop it would restore anyway, and that cancels a navigation the
  * same tap started (a row in a drawer that closes the drawer and opens a
- * profile). Overlay listeners are capturing and registered earlier, so they
- * still see the step and their depth checks still run.
+ * profile). Overlay listeners were added earlier, so they still see the step
+ * and their depth checks still run.
  *
  * With `rewritten`, the app rewrote the entry, and the entry below still has
  * the old URL: a param cleared to close the overlay would come back and reopen
@@ -100,17 +250,24 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
       )
       lastEntry = { href, depth: landing }
     }
-    if (window.location.href === href) event.stopImmediatePropagation()
+    if (window.location.href === href) stop(event)
   }
-  const timer = window.setTimeout(() => release(), OWN_POP_TIMEOUT_MS)
+  const timer = window.setTimeout(() => {
+    release()
+    runWaitingPushes()
+  }, OWN_POP_TIMEOUT_MS)
   const release = () => {
+    if (!pendingOwnPops.delete(release)) return
     window.clearTimeout(timer)
-    window.removeEventListener('popstate', onPop, true)
+    listeners.delete(onPop)
     navigation?.removeEventListener('currententrychange', onEntryChange)
-    pendingOwnPops.delete(release)
   }
   pendingOwnPops.add(release)
-  window.addEventListener('popstate', onPop, true)
+  listeners.add(onPop)
+  steppedThisTask = true
+  queueMicrotask(() => {
+    steppedThisTask = false
+  })
   if (count === 1) window.history.back()
   else window.history.go(-count)
 }
@@ -149,6 +306,11 @@ function isRewrittenInPlace({ entry }: PushedEntry): boolean {
  * newer overlay may have pushed its own entry at the same depth.
  */
 function popUnmountedEntries() {
+  // A step back still in flight will move the page; look once it has landed.
+  if (pendingOwnPops.size > 0) {
+    waitingPushes.add(popUnmountedEntries)
+    return
+  }
   // On another path the app replaced the page; stepping back would undo that.
   const top = [...unmountedEntries].find(
     ([, pushed]) =>
@@ -160,8 +322,25 @@ function popUnmountedEntries() {
     let count = 0
     while (unmountedEntries.has(depth - count)) count++
     popOwnEntry(depth, count, !isMarked(pushed))
+  } else {
+    popUnderLiveEntries()
   }
   unmountedEntries.clear()
+}
+
+/**
+ * An overlay that mounted open in the render another unmounted in has pushed
+ * its entry on top of the unmounted one's.
+ */
+function popUnderLiveEntries() {
+  const depth = Math.max(...unmountedEntries.keys())
+  if (unmountedEntries.get(depth)?.pathname !== window.location.pathname) return
+  const above = liveEntriesAbove(depth)
+  if (!above?.length) return
+  let count = above.length
+  while (unmountedEntries.has(depth + above.length - count)) count++
+  popOwnEntry(depth + above.length, count)
+  for (const live of above) live.giveUp()
 }
 
 function queueUnmountPop(depth: number, entry: PushedEntry) {
@@ -216,8 +395,7 @@ function leave(href: string) {
 }
 
 /**
- * Runs before every overlay's listener, since it is registered when the module
- * loads. Going forward means the step left this same page at a lower depth;
+ * Runs before every overlay's listener. Going forward means the step left this same page at a lower depth;
  * anything else, such as coming back from the page a drawer link opened, is
  * a step back. A forward step with nothing ahead steps back to where it came
  * from, or stays on the entry where the browser can't tell.
@@ -230,7 +408,7 @@ function skipStrayEntry(event: PopStateEvent) {
 
   if (leavingHref !== null) {
     if (href === leavingHref) {
-      event.stopImmediatePropagation()
+      stop(event)
       leave(href)
       return
     }
@@ -249,7 +427,7 @@ function skipStrayEntry(event: PopStateEvent) {
     depth < from.depth
   ) {
     loadedOnto = null
-    event.stopImmediatePropagation()
+    stop(event)
     leave(href)
     return
   }
@@ -258,7 +436,7 @@ function skipStrayEntry(event: PopStateEvent) {
   if (skipFromHref !== null) {
     const skippedOnSamePage = skipFromHref === href
     skipFromHref = null
-    if (skippedOnSamePage) event.stopImmediatePropagation()
+    if (skippedOnSamePage) stop(event)
   }
 
   if (depth === 0 || pendingOwnPops.size > 0) return
@@ -284,14 +462,14 @@ function installSkipStrayEntry() {
   const holder = window as unknown as Record<symbol, EventListener | undefined>
   const previous = holder[LISTENER_KEY]
   if (previous) window.removeEventListener('popstate', previous, true)
-  holder[LISTENER_KEY] = skipStrayEntry as EventListener
+  holder[LISTENER_KEY] = onPopState as EventListener
   lastEntry = {
     href: window.location.href,
     depth: backStackDepth(window.history.state),
   }
   loadedOnto = lastEntry.depth > 0 ? { ...lastEntry } : null
   leavingHref = null
-  window.addEventListener('popstate', skipStrayEntry, true)
+  window.addEventListener('popstate', onPopState, true)
 }
 
 installSkipStrayEntry()
@@ -336,6 +514,8 @@ export function useBackClose({
   const pendingUnmountPopRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   )
+  const cancelWaitingPushRef = useRef<(() => void) | null>(null)
+  const liveRef = useRef<LiveEntry | null>(null)
 
   const isDirtyRef = useRef(isDirty)
   isDirtyRef.current = isDirty
@@ -350,10 +530,29 @@ export function useBackClose({
   suppressRefRef.current = suppressHistoryBackRef
 
   useEffect(() => {
-    if (active && !historyPushedRef.current) {
-      depthRef.current = backStackDepth(window.history.state) + 1
-      entryRef.current = pushSentinel(depthRef.current)
-      markPushed(historyPushedRef, depthRef.current, true)
+    if (active && !historyPushedRef.current && !cancelWaitingPushRef.current) {
+      const push = () => {
+        cancelWaitingPushRef.current = null
+        depthRef.current = backStackDepth(window.history.state) + 1
+        entryRef.current = pushSentinel(depthRef.current)
+        markPushed(historyPushedRef, depthRef.current, true)
+        liveRef.current = {
+          depth: depthRef.current,
+          giveUp: () => {
+            markPushed(historyPushedRef, depthRef.current, false)
+            // Unmounting with the overlay under it, which is closing.
+            if (pendingUnmountPopRef.current) return
+            cancelWaitingPushRef.current = pushWhenPopsLand(push)
+          },
+        }
+        liveEntries.set(historyPushedRef, liveRef.current)
+      }
+      cancelWaitingPushRef.current = pushWhenPopsLand(push)
+    }
+
+    if (!active) {
+      cancelWaitingPushRef.current?.()
+      cancelWaitingPushRef.current = null
     }
 
     if (
@@ -361,12 +560,11 @@ export function useBackClose({
       historyPushedRef.current &&
       !closingFromPopstateRef.current
     ) {
+      markPushed(historyPushedRef, depthRef.current, false)
       if (suppressHistoryBackRef?.current) {
         suppressHistoryBackRef.current = false
-        markPushed(historyPushedRef, depthRef.current, false)
       } else {
-        markPushed(historyPushedRef, depthRef.current, false)
-        popOwnEntry(depthRef.current)
+        giveUpEntry(depthRef.current)
       }
     }
 
@@ -381,6 +579,8 @@ export function useBackClose({
       pendingUnmountPopRef.current = null
     }
     return () => {
+      cancelWaitingPushRef.current?.()
+      cancelWaitingPushRef.current = null
       if (!historyPushedRef.current) return
       const depth = depthRef.current
       const entry = entryRef.current
@@ -403,7 +603,7 @@ export function useBackClose({
   useEffect(() => {
     if (!active) return
 
-    const onPopState = (event: PopStateEvent) => {
+    const onPop = (event: PopStateEvent) => {
       if (ignoreNextPopstateRef?.current) {
         ignoreNextPopstateRef.current = false
         return
@@ -417,6 +617,7 @@ export function useBackClose({
       if (isDirtyRef.current?.()) {
         entryRef.current = pushSentinel(depthRef.current)
         markPushed(historyPushedRef, depthRef.current, true)
+        if (liveRef.current) liveEntries.set(historyPushedRef, liveRef.current)
         onDirtyBackRef.current?.()
         return
       }
@@ -425,8 +626,10 @@ export function useBackClose({
       onCloseRef.current()
     }
 
-    window.addEventListener('popstate', onPopState, true)
-    return () => window.removeEventListener('popstate', onPopState, true)
+    listeners.add(onPop)
+    return () => {
+      listeners.delete(onPop)
+    }
   }, [active, ignoreNextPopstateRef])
 
   // popstate only fires once the browser has already shown the page under the
