@@ -62,8 +62,6 @@ type Shared = {
   ownedDepths: Map<object, number>
   /** Overlays waiting for those steps to land before they push an entry. */
   waitingPushes: Set<() => void>
-  /** Entries of overlays that closed in this task, by depth. */
-  closingDepths: Set<number>
   /** The entry of each open overlay, by the ref that says it is pushed. */
   liveEntries: Map<MutableRefObject<boolean>, LiveEntry>
 }
@@ -83,7 +81,6 @@ const createShared = (): Shared => ({
   pendingOwnPops: new Set(),
   ownedDepths: new Map(),
   waitingPushes: new Set(),
-  closingDepths: new Set(),
   liveEntries: new Map(),
 })
 const holder =
@@ -102,7 +99,6 @@ const {
   pendingOwnPops,
   ownedDepths,
   waitingPushes,
-  closingDepths,
   liveEntries,
 } = shared
 
@@ -112,14 +108,17 @@ function stop(event: PopStateEvent) {
   event.stopImmediatePropagation()
 }
 
+/** Whether this task has asked for a step back. */
+let steppedThisTask = false
+
 /**
- * Runs `push` once no step back is waited on. A step back lands after an entry
- * pushed in the same task, and it is measured from where it was asked for: an
- * overlay that opens as another closes would see its own entry left behind and
- * take that for Back.
+ * Runs `push` now, or once the step back this task asked for has landed. A
+ * step back lands after an entry pushed in the same task, and it is measured
+ * from where it was asked for: an overlay that opens as another closes would
+ * see its own entry left behind and take that for Back.
  */
-function pushWhenPopsLand(push: () => void): () => void {
-  if (pendingOwnPops.size === 0 && closingDepths.size === 0) {
+function whenPopsLand(push: () => void): () => void {
+  if (!steppedThisTask) {
     push()
     return () => {}
   }
@@ -128,25 +127,18 @@ function pushWhenPopsLand(push: () => void): () => void {
 }
 
 /**
- * Overlays that close in the same task step back together, in one step.
- * WebKit runs two `history.back()` calls made in one task as a single step.
+ * Steps back off a closing overlay's entry, and off those of the open overlays
+ * above it, which push theirs again. An overlay that closes in the same render
+ * as another waits for that one's step to land: WebKit runs two
+ * `history.back()` calls made in one task as a single step, which would leave
+ * an entry behind.
  */
-function queueClose(depth: number) {
-  if (closingDepths.size === 0) queueMicrotask(popClosingEntries)
-  closingDepths.add(depth)
-}
-
-function popClosingEntries() {
-  const depths = [...closingDepths].sort((a, b) => b - a)
-  closingDepths.clear()
-  for (let from = 0; from < depths.length; ) {
-    const top = depths[from] as number
-    let count = 1
-    while (depths[from + count] === top - count) count++
-    popOwnEntry(top, count)
-    from += count
-  }
-  runWaitingPushes()
+function giveUpEntry(depth: number) {
+  whenPopsLand(() => {
+    const above = liveEntriesAbove(depth) ?? []
+    popOwnEntry(depth + above.length, above.length + 1)
+    for (const live of above) live.giveUp()
+  })
 }
 
 /**
@@ -163,16 +155,15 @@ function liveEntriesAbove(depth: number): LiveEntry[] | null {
   for (let at = depth + 1; at <= backStackDepth(window.history.state); at++) {
     const live = byDepth.get(at)
     if (live) above.push(live)
-    else if (!closingDepths.has(at)) return null
+    else return null
   }
   return above
 }
 
 function runWaitingPushes() {
-  if (pendingOwnPops.size > 0 || closingDepths.size > 0) return
-  for (const push of [...waitingPushes]) {
-    waitingPushes.delete(push)
-    push()
+  for (const waiting of [...waitingPushes]) {
+    if (pendingOwnPops.size > 0) return
+    if (waitingPushes.delete(waiting)) waiting()
   }
 }
 
@@ -272,6 +263,10 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
   }
   pendingOwnPops.add(release)
   listeners.add(onPop)
+  steppedThisTask = true
+  queueMicrotask(() => {
+    steppedThisTask = false
+  })
   if (count === 1) window.history.back()
   else window.history.go(-count)
 }
@@ -546,12 +541,12 @@ export function useBackClose({
             markPushed(historyPushedRef, depthRef.current, false)
             // Unmounting with the overlay under it, which is closing.
             if (pendingUnmountPopRef.current) return
-            cancelWaitingPushRef.current = pushWhenPopsLand(push)
+            cancelWaitingPushRef.current = whenPopsLand(push)
           },
         }
         liveEntries.set(historyPushedRef, liveRef.current)
       }
-      cancelWaitingPushRef.current = pushWhenPopsLand(push)
+      cancelWaitingPushRef.current = whenPopsLand(push)
     }
 
     if (!active) {
@@ -568,12 +563,7 @@ export function useBackClose({
       if (suppressHistoryBackRef?.current) {
         suppressHistoryBackRef.current = false
       } else {
-        const above = liveEntriesAbove(depthRef.current)
-        queueClose(depthRef.current)
-        for (const live of above ?? []) {
-          queueClose(live.depth)
-          live.giveUp()
-        }
+        giveUpEntry(depthRef.current)
       }
     }
 
