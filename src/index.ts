@@ -62,6 +62,8 @@ type Shared = {
   ownedDepths: Map<object, number>
   /** Overlays waiting for those steps to land before they push an entry. */
   waitingPushes: Set<() => void>
+  /** Listeners added with onHistoryStep. */
+  stepListeners: Set<PopListener>
   /** The entry of each open overlay, by the ref that says it is pushed. */
   liveEntries: Map<MutableRefObject<boolean>, LiveEntry>
 }
@@ -81,6 +83,7 @@ const createShared = (): Shared => ({
   pendingOwnPops: new Set(),
   ownedDepths: new Map(),
   waitingPushes: new Set(),
+  stepListeners: new Set(),
   liveEntries: new Map(),
 })
 const holder =
@@ -99,6 +102,7 @@ const {
   pendingOwnPops,
   ownedDepths,
   waitingPushes,
+  stepListeners,
   liveEntries,
 } = shared
 
@@ -176,17 +180,38 @@ function report(error: unknown) {
     })
 }
 
+/**
+ * Hears every step through history, including an overlay's own step off its
+ * entry, which is kept from every other `popstate` listener on the page. Runs
+ * before the overlays hear the step. Returns a function that stops listening.
+ *
+ * For code that keeps its own entries next to the overlays', such as a stack
+ * of sheets in the URL.
+ */
+export function onHistoryStep(
+  listener: (event: PopStateEvent) => void,
+): () => void {
+  stepListeners.add(listener)
+  return () => {
+    stepListeners.delete(listener)
+  }
+}
+
 function onPopState(event: PopStateEvent) {
   skipStrayEntry(event)
-  for (const listener of [...listeners]) {
-    if (stopped.has(event)) break
-    if (!listeners.has(listener)) continue
+  const hear = (listener: PopListener) => {
     try {
       listener(event)
     } catch (error) {
-      // One overlay's onClose throwing must not keep the others open.
+      // One listener throwing must not keep the others from the step.
       report(error)
     }
+  }
+  if (!stopped.has(event))
+    for (const listener of [...stepListeners]) hear(listener)
+  for (const listener of [...listeners]) {
+    if (stopped.has(event)) break
+    if (listeners.has(listener)) hear(listener)
   }
   runWaitingPushes()
 }
