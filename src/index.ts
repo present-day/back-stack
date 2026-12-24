@@ -44,6 +44,15 @@ let entryCount = 0
 const OWN_POP_TIMEOUT_MS = 1000
 
 type PopListener = (event: PopStateEvent) => void
+type LiveEntry = {
+  depth: number
+  /**
+   * Gives the entry up. An overlay that is staying open pushes it again once
+   * the steps back have landed.
+   */
+  giveUp: () => void
+}
+
 type Shared = {
   listeners: Set<PopListener>
   stopped: WeakSet<Event>
@@ -53,6 +62,10 @@ type Shared = {
   ownedDepths: Map<object, number>
   /** Overlays waiting for those steps to land before they push an entry. */
   waitingPushes: Set<() => void>
+  /** Entries of overlays that closed in this task, by depth. */
+  closingDepths: Set<number>
+  /** The entry of each open overlay, by the ref that says it is pushed. */
+  liveEntries: Map<MutableRefObject<boolean>, LiveEntry>
 }
 const SHARED_KEY = Symbol.for('present-day.back-stack.listeners')
 
@@ -70,6 +83,8 @@ const createShared = (): Shared => ({
   pendingOwnPops: new Set(),
   ownedDepths: new Map(),
   waitingPushes: new Set(),
+  closingDepths: new Set(),
+  liveEntries: new Map(),
 })
 const holder =
   typeof window === 'undefined'
@@ -81,8 +96,15 @@ const shared = Object.assign(holder[SHARED_KEY] ?? {}, {
   ...holder[SHARED_KEY],
 })
 holder[SHARED_KEY] = shared
-const { listeners, stopped, pendingOwnPops, ownedDepths, waitingPushes } =
-  shared
+const {
+  listeners,
+  stopped,
+  pendingOwnPops,
+  ownedDepths,
+  waitingPushes,
+  closingDepths,
+  liveEntries,
+} = shared
 
 /** Keeps the step from the listeners after this one, the app's included. */
 function stop(event: PopStateEvent) {
@@ -105,9 +127,6 @@ function pushWhenPopsLand(push: () => void): () => void {
   return () => waitingPushes.delete(push)
 }
 
-/** Entries of overlays that closed in this task, by depth. */
-const closingDepths = new Set<number>()
-
 /**
  * Overlays that close in the same task step back together, in one step.
  * WebKit runs two `history.back()` calls made in one task as a single step.
@@ -129,18 +148,6 @@ function popClosingEntries() {
   }
   runWaitingPushes()
 }
-
-type LiveEntry = {
-  depth: number
-  /**
-   * Gives the entry up. An overlay that is staying open pushes it again once
-   * the steps back have landed.
-   */
-  giveUp: () => void
-}
-
-/** The entry of each open overlay, by the ref that says it is pushed. */
-const liveEntries = new Map<MutableRefObject<boolean>, LiveEntry>()
 
 /**
  * The open overlays whose entries sit on top of the one at `depth`, lowest
@@ -303,6 +310,11 @@ function isRewrittenInPlace({ entry }: PushedEntry): boolean {
  * newer overlay may have pushed its own entry at the same depth.
  */
 function popUnmountedEntries() {
+  // A step back still in flight will move the page; look once it has landed.
+  if (pendingOwnPops.size > 0) {
+    waitingPushes.add(popUnmountedEntries)
+    return
+  }
   // On another path the app replaced the page; stepping back would undo that.
   const top = [...unmountedEntries].find(
     ([, pushed]) =>
@@ -507,6 +519,7 @@ export function useBackClose({
     null,
   )
   const cancelWaitingPushRef = useRef<(() => void) | null>(null)
+  const liveRef = useRef<LiveEntry | null>(null)
 
   const isDirtyRef = useRef(isDirty)
   isDirtyRef.current = isDirty
@@ -527,7 +540,7 @@ export function useBackClose({
         depthRef.current = backStackDepth(window.history.state) + 1
         entryRef.current = pushSentinel(depthRef.current)
         markPushed(historyPushedRef, depthRef.current, true)
-        liveEntries.set(historyPushedRef, {
+        liveRef.current = {
           depth: depthRef.current,
           giveUp: () => {
             markPushed(historyPushedRef, depthRef.current, false)
@@ -535,7 +548,8 @@ export function useBackClose({
             if (pendingUnmountPopRef.current) return
             cancelWaitingPushRef.current = pushWhenPopsLand(push)
           },
-        })
+        }
+        liveEntries.set(historyPushedRef, liveRef.current)
       }
       cancelWaitingPushRef.current = pushWhenPopsLand(push)
     }
@@ -612,6 +626,7 @@ export function useBackClose({
       if (isDirtyRef.current?.()) {
         entryRef.current = pushSentinel(depthRef.current)
         markPushed(historyPushedRef, depthRef.current, true)
+        if (liveRef.current) liveEntries.set(historyPushedRef, liveRef.current)
         onDirtyBackRef.current?.()
         return
       }

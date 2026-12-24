@@ -104,6 +104,35 @@ function SheetWithDrawer() {
   )
 }
 
+function DirtyOverSheet({ onDirtyBack }: { onDirtyBack: () => void }) {
+  const [lower, setLower] = useState(true)
+  useBackClose({ open: lower, onClose: () => setLower(false) })
+  useBackClose({
+    open: true,
+    onClose: () => {},
+    isDirty: () => true,
+    onDirtyBack,
+  })
+  return (
+    <button type="button" onClick={() => setLower(false)}>
+      close lower
+    </button>
+  )
+}
+
+function UnmountAndClose() {
+  const [shown, setShown] = useState(true)
+  return (
+    <>
+      {shown && <Sheet name="lower" open onClose={() => {}} />}
+      <Sheet name="upper" open={shown} onClose={() => setShown(false)} />
+      <button type="button" onClick={() => setShown(false)}>
+        drop both
+      </button>
+    </>
+  )
+}
+
 function TwoSheets({
   closeFirst,
   closeSecond,
@@ -567,6 +596,46 @@ describe('useBackClose and the page under the sheet', () => {
     window.history.back()
     await settle()
     expect(window.location.pathname).toBe('/home')
+  })
+
+  it('does not ask again when the sheet under one that refused Back closes', async () => {
+    window.history.replaceState(null, '', '/venue')
+    const onDirtyBack = vi.fn()
+    render(<DirtyOverSheet onDirtyBack={onDirtyBack} />)
+    await settle()
+    window.history.back()
+    await settle()
+    expect(onDirtyBack).toHaveBeenCalledTimes(1)
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+
+    fireEvent.click(screen.getByText('close lower'))
+    await settle()
+    await settle()
+    expect(onDirtyBack).toHaveBeenCalledTimes(1)
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
+  })
+
+  it('leaves no entry when one sheet unmounts as the one over it closes, however late the step back lands', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<UnmountAndClose />)
+    await settle()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+    const { back, go } = window.history
+    const late =
+      <Args extends unknown[]>(step: (...args: Args) => void) =>
+      (...args: Args) =>
+        void setTimeout(() => step.apply(window.history, args), 5)
+    window.history.back = late(back)
+    window.history.go = late(go)
+    try {
+      fireEvent.click(screen.getByText('drop both'))
+      await settle()
+      await settle()
+      await settle()
+    } finally {
+      Object.assign(window.history, { back, go })
+    }
+    expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
   })
 
   it('keeps the middle sheet of three open when the other two close together', async () => {
