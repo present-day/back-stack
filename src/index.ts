@@ -108,17 +108,14 @@ function stop(event: PopStateEvent) {
   event.stopImmediatePropagation()
 }
 
-/** Whether this task has asked for a step back. */
-let steppedThisTask = false
-
 /**
- * Runs `push` now, or once the step back this task asked for has landed. A
- * step back lands after an entry pushed in the same task, and it is measured
- * from where it was asked for: an overlay that opens as another closes would
- * see its own entry left behind and take that for Back.
+ * Runs `push` once no step back is waited on. A step back lands after an entry
+ * pushed meanwhile, and it is measured from where it was asked for: an overlay
+ * that opens as another closes would see its own entry left behind and take
+ * that for Back.
  */
-function whenPopsLand(push: () => void): () => void {
-  if (!steppedThisTask) {
+function pushWhenPopsLand(push: () => void): () => void {
+  if (pendingOwnPops.size === 0) {
     push()
     return () => {}
   }
@@ -126,19 +123,23 @@ function whenPopsLand(push: () => void): () => void {
   return () => waitingPushes.delete(push)
 }
 
+/** Whether this task has asked for a step back. */
+let steppedThisTask = false
+
 /**
  * Steps back off a closing overlay's entry, and off those of the open overlays
- * above it, which push theirs again. An overlay that closes in the same render
- * as another waits for that one's step to land: WebKit runs two
- * `history.back()` calls made in one task as a single step, which would leave
- * an entry behind.
+ * above it, which push theirs again. At once, unless another overlay stepped
+ * back in this task: WebKit runs two `history.back()` calls made in one task
+ * as a single step, which would leave an entry behind.
  */
 function giveUpEntry(depth: number) {
-  whenPopsLand(() => {
+  const step = () => {
     const above = liveEntriesAbove(depth) ?? []
     popOwnEntry(depth + above.length, above.length + 1)
     for (const live of above) live.giveUp()
-  })
+  }
+  if (steppedThisTask) waitingPushes.add(step)
+  else step()
 }
 
 /**
@@ -541,12 +542,12 @@ export function useBackClose({
             markPushed(historyPushedRef, depthRef.current, false)
             // Unmounting with the overlay under it, which is closing.
             if (pendingUnmountPopRef.current) return
-            cancelWaitingPushRef.current = whenPopsLand(push)
+            cancelWaitingPushRef.current = pushWhenPopsLand(push)
           },
         }
         liveEntries.set(historyPushedRef, liveRef.current)
       }
-      cancelWaitingPushRef.current = whenPopsLand(push)
+      cancelWaitingPushRef.current = pushWhenPopsLand(push)
     }
 
     if (!active) {
