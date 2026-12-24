@@ -80,6 +80,8 @@ function Home({ go }: { go: Go }) {
   const [sheet, setSheet] = useState(false)
   const [details, setDetails] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const [filters, setFilters] = useState(false)
+  const [sort, setSort] = useState(false)
   const leavingRef = useRef(false)
   return (
     <>
@@ -90,6 +92,7 @@ function Home({ go }: { go: Go }) {
       <button type="button" onClick={() => setSheet((open) => !open)}>
         Toggle sheet
       </button>
+      <Sheet name="Sort" open={sort} onClose={() => setSort(false)} />
       <Sheet
         name="Sheet"
         open={sheet}
@@ -125,12 +128,31 @@ function Home({ go }: { go: Go }) {
         >
           Close and go to the other page
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSheet(false)
+            setFilters(true)
+          }}
+        >
+          Switch to filters
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSheet(false)
+            setSort(true)
+          }}
+        >
+          Switch to sort
+        </button>
         <Sheet
           name="Details"
           open={details}
           onClose={() => setDetails(false)}
         />
       </Sheet>
+      <Sheet name="Filters" open={filters} onClose={() => setFilters(false)} />
     </>
   )
 }

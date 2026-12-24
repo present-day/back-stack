@@ -36,6 +36,40 @@ function Sheet({
   ) : null
 }
 
+function SwapSheets({ secondFirst = false }: { secondFirst?: boolean }) {
+  const [shown, setShown] = useState<'first' | 'second' | null>('first')
+  const sheet = (name: 'first' | 'second') => (
+    <Sheet
+      key={name}
+      name={name}
+      open={shown === name}
+      onClose={() => setShown(null)}
+    />
+  )
+  return (
+    <>
+      {secondFirst
+        ? [sheet('second'), sheet('first')]
+        : [sheet('first'), sheet('second')]}
+      <button type="button" onClick={() => setShown('second')}>
+        swap
+      </button>
+    </>
+  )
+}
+
+function TwoSheets({
+  closeFirst,
+  closeSecond,
+}: {
+  closeFirst: () => void
+  closeSecond: () => void
+}) {
+  useBackClose({ open: true, onClose: closeFirst })
+  useBackClose({ open: true, onClose: closeSecond })
+  return null
+}
+
 /** jsdom has no Navigation API: one whose entries keep their key when rewritten. */
 function installNavigation() {
   const { pushState, replaceState, back, go } = window.history
@@ -590,6 +624,57 @@ describe('useBackClose and the page under the sheet', () => {
     expect(screen.getByText('outer sheet')).toBeTruthy()
     expect(window.history.state?.__sheetBackCloseDepth).toBe(1)
   })
+  it.each([
+    ['after', false],
+    ['before', true],
+  ])(
+    'keeps a sheet open that opens as another closes, rendered %s it',
+    async (_, secondFirst) => {
+      window.history.replaceState(null, '', '/home')
+      window.history.pushState(null, '', '/venue')
+      render(<SwapSheets secondFirst={secondFirst} />)
+      await settle()
+
+      fireEvent.click(screen.getByText('swap'))
+      await settle()
+      expect(screen.queryByText('first sheet')).toBeNull()
+      expect(screen.getByText('second sheet')).toBeTruthy()
+
+      window.history.back()
+      await settle()
+      await settle()
+      expect(screen.queryByText('second sheet')).toBeNull()
+      expect(window.location.pathname).toBe('/venue')
+      expect(window.history.state?.__sheetBackCloseDepth ?? 0).toBe(0)
+    },
+  )
+
+  it("still closes the other overlays when one overlay's onClose throws", async () => {
+    const reported: unknown[] = []
+    const onError = (event: ErrorEvent) => {
+      reported.push(event.error)
+      event.preventDefault()
+    }
+    window.addEventListener('error', onError)
+    const closedSecond = vi.fn()
+    const broken = new Error('first onClose failed')
+    const closeFirst = () => {
+      throw broken
+    }
+    render(<TwoSheets closeFirst={closeFirst} closeSecond={closedSecond} />)
+    await settle()
+    expect(window.history.state?.__sheetBackCloseDepth).toBe(2)
+
+    window.history.go(-2)
+    await settle()
+    window.removeEventListener('error', onError)
+
+    expect(closedSecond).toHaveBeenCalledTimes(1)
+    expect(reported).toEqual([broken])
+  })
+
+  // The tests from here on load a second copy of the module, which takes over
+  // the popstate listener: keep them last.
   // A reload while a sheet is open lands the new document on that sheet's
   // entry, with no sheet open to own it.
   async function reloadOnLeftEntries(sheets: number) {

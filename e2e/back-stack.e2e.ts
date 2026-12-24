@@ -162,18 +162,52 @@ test('Forward after Back closed a sheet stays on the page', async ({
   await page.goForward()
   // Long enough for the step off the entry no sheet owns.
   await page.waitForTimeout(300)
+  await expect.poll(() => depth(page)).toBe(0)
   await expect(heading(page)).toHaveText('Home')
   await expect(sheet(page)).toBeHidden()
 })
+
+// Filters is rendered after the first sheet and Sort before it, so the new
+// sheet's entry is pushed after the old one's step back is asked for, or before.
+for (const name of ['Filters', 'Sort']) {
+  test(`one tap that closes a sheet and opens ${name} leaves it open, and Back closes it`, async ({
+    page,
+  }) => {
+    await openHome(page)
+    await openSheet(page)
+    await press(page, `Switch to ${name.toLowerCase()}`)
+    const next = page.getByRole('dialog', { name })
+    await expect(sheet(page)).toBeHidden()
+    // Long enough for the first sheet's step back to have landed.
+    await page.waitForTimeout(300)
+    await expect(next).toBeVisible()
+
+    await page.goBack()
+    await expect(next).toBeHidden()
+    await page.waitForTimeout(300)
+    await expect(heading(page)).toHaveText('Home')
+    await page.goBack()
+    await expect(heading(page)).toHaveText('Start')
+  })
+}
 
 test('a sheet opened and closed in quick succession leaves no entries', async ({
   page,
 }) => {
   await openHome(page)
   const toggle = page.getByRole('button', { name: 'Toggle sheet' })
-  await toggle.evaluate((button: HTMLButtonElement) => {
-    for (let i = 0; i < 6; i++) button.click()
+  // A task between clicks, so each one commits before the next: faster than
+  // the step back a close asks for can land.
+  const depths = await toggle.evaluate(async (button: HTMLButtonElement) => {
+    const seen: number[] = []
+    for (let i = 0; i < 6; i++) {
+      button.click()
+      await new Promise((resolve) => setTimeout(resolve))
+      seen.push(window.overlayDepth())
+    }
+    return seen
   })
+  expect(Math.max(...depths)).toBeGreaterThan(0)
   await expect(sheet(page)).toBeHidden()
   await expect.poll(() => depth(page)).toBe(0)
   await page.goBack()
