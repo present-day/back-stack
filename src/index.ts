@@ -53,6 +53,8 @@ type LiveEntry = {
   giveUp: () => void
 }
 
+type LastEntry = { href: string; depth: number; key: string | undefined }
+
 type Shared = {
   listeners: Set<PopListener>
   stopped: WeakSet<Event>
@@ -66,6 +68,10 @@ type Shared = {
   stepListeners: Set<PopListener>
   /** The entry of each open overlay, by the ref that says it is pushed. */
   liveEntries: Map<MutableRefObject<boolean>, LiveEntry>
+  /** Closed overlays waiting to step back off their entries, by depth. */
+  waitingSteps: Map<number, () => void>
+  /** The entry the last step landed on, or an overlay last pushed. */
+  lastEntry: LastEntry
 }
 const SHARED_KEY = Symbol.for('present-day.back-stack.listeners')
 
@@ -85,6 +91,8 @@ const createShared = (): Shared => ({
   waitingPushes: new Set(),
   stepListeners: new Set(),
   liveEntries: new Map(),
+  waitingSteps: new Map(),
+  lastEntry: { href: '', depth: 0, key: undefined },
 })
 const holder =
   typeof window === 'undefined'
@@ -104,6 +112,7 @@ const {
   waitingPushes,
   stepListeners,
   liveEntries,
+  waitingSteps,
 } = shared
 
 /** Keeps the step from the listeners after this one, the app's included. */
@@ -126,9 +135,6 @@ function pushWhenPopsLand(push: () => void): () => void {
   waitingPushes.add(push)
   return () => waitingPushes.delete(push)
 }
-
-/** Closed overlays waiting to step back off their entries, by depth. */
-const waitingSteps = new Map<number, () => void>()
 
 /**
  * Steps back off a closing overlay's entry, and off those of the open overlays
@@ -321,7 +327,7 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
         '',
         href,
       )
-      lastEntry = { href, depth: landing, key: currentKey() }
+      shared.lastEntry = { href, depth: landing, key: currentKey() }
     }
     if (window.location.href === href) stop(event)
   }
@@ -431,7 +437,7 @@ function pushSentinel(depth: number): PushedEntry {
     '',
     window.location.href,
   )
-  lastEntry = { href: window.location.href, depth, key: currentKey() }
+  shared.lastEntry = { href: window.location.href, depth, key: currentKey() }
   return {
     id,
     pathname: window.location.pathname,
@@ -439,10 +445,6 @@ function pushSentinel(depth: number): PushedEntry {
   }
 }
 
-type LastEntry = { href: string; depth: number; key: string | undefined }
-
-/** The entry the last step landed on, or an overlay last pushed. */
-let lastEntry: LastEntry = { href: '', depth: 0, key: undefined }
 let skipFromHref: string | null = null
 
 /**
@@ -475,8 +477,8 @@ function leave(href: string) {
 function skipStrayEntry(event: PopStateEvent) {
   const href = window.location.href
   const depth = backStackDepth(event.state)
-  const from = lastEntry
-  lastEntry = { href, depth, key: currentKey() }
+  const from = shared.lastEntry
+  shared.lastEntry = { href, depth, key: currentKey() }
 
   if (leavingHref !== null) {
     if (href === leavingHref) {
@@ -530,9 +532,9 @@ function currentKey(): string | undefined {
  * entry rewritten to another URL counts too.
  */
 function hasNavigated(): boolean {
-  return lastEntry.key === undefined
-    ? lastEntry.href !== window.location.href
-    : lastEntry.key !== currentKey()
+  return shared.lastEntry.key === undefined
+    ? shared.lastEntry.href !== window.location.href
+    : shared.lastEntry.key !== currentKey()
 }
 
 /** Undefined where the Navigation API is missing (jsdom, older browsers). */
@@ -550,12 +552,12 @@ function installSkipStrayEntry() {
   const previous = holder[LISTENER_KEY]
   if (previous) window.removeEventListener('popstate', previous, true)
   holder[LISTENER_KEY] = onPopState as EventListener
-  lastEntry = {
+  shared.lastEntry = {
     href: window.location.href,
     depth: backStackDepth(window.history.state),
     key: currentKey(),
   }
-  loadedOnto = lastEntry.depth > 0 ? { ...lastEntry } : null
+  loadedOnto = shared.lastEntry.depth > 0 ? { ...shared.lastEntry } : null
   leavingHref = null
   window.addEventListener('popstate', onPopState, true)
 }

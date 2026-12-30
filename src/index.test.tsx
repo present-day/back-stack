@@ -1084,6 +1084,28 @@ describe('useBackClose and the page under the sheet', () => {
     await import('./index')
   }
 
+  it.each(['123', '132', '213', '231', '312', '321'])(
+    'leaves no entry when three sheets opened before a hot reload close in the order %s',
+    async (order) => {
+      window.history.replaceState(null, '', '/venue')
+      installNavigation()
+      try {
+        render(<ThreeSheets />)
+        await settle()
+        vi.resetModules()
+        await import('./index')
+        for (const name of order)
+          fireEvent.click(screen.getByText(`close ${name}`))
+        await settle()
+        await settle()
+        expect(window.history.state?.__sheetBackClose).toBeUndefined()
+        expect(window.location.pathname).toBe('/venue')
+      } finally {
+        uninstallNavigation()
+      }
+    },
+  )
+
   it('after a reload with a sheet open, one back leaves the page', async () => {
     await reloadOnLeftEntries(1)
     const router = watchRouterPops()
