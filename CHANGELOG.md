@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7](https://github.com/present-day/back-stack/compare/v0.1.6...v0.1.7) (2026-12-30)
+
+
+### Bug Fixes
+
+* leave no entry when stacked overlays close one right after another in Safari ([#35](https://github.com/present-day/back-stack/issues/35)) ([c61ba30](https://github.com/present-day/back-stack/commit/c61ba30f624400188093b3e860b5b3b0af646d17))
+
 ## [0.1.6](https://github.com/present-day/back-stack/compare/v0.1.5...v0.1.6) (2026-12-24)
 
 
