@@ -127,6 +127,9 @@ function pushWhenPopsLand(push: () => void): () => void {
   return () => waitingPushes.delete(push)
 }
 
+/** Closed overlays waiting to step back off their entries, by depth. */
+const waitingSteps = new Map<number, () => void>()
+
 /**
  * Steps back off a closing overlay's entry, and off those of the open overlays
  * above it, which push theirs again. At once, unless a step back is still in
@@ -135,20 +138,25 @@ function pushWhenPopsLand(push: () => void): () => void {
  * the app has navigated since, as it would undo that.
  */
 function giveUpEntry(depth: number, entry: PushedEntry | null) {
-  const step = () => {
-    const above = entriesAbove(depth)
+  const step = (above: EntriesAbove) => {
     popOwnEntry(depth + above.count, above.count + 1)
     for (const live of above.live) live.giveUp()
   }
   if (pendingOwnPops.size === 0) {
-    step()
+    step(entriesAbove(depth) ?? { live: [], count: 0 })
     return
   }
-  waitingPushes.add(() => {
+  const wait = () => {
+    waitingSteps.delete(depth)
     if (!entry || entry.pathname !== window.location.pathname) return
-    const onEntry = backStackDepth(window.history.state) >= depth
-    if (onEntry || isRewrittenInPlace(entry)) step()
-  })
+    const above = entriesAbove(depth)
+    if (!above) return
+    if (above.count > 0 || isMarked(entry) || isRewrittenInPlace(entry)) {
+      step(above)
+    }
+  }
+  waitingSteps.set(depth, wait)
+  waitingPushes.add(wait)
 }
 
 /**
@@ -170,14 +178,16 @@ function liveEntriesAbove(depth: number): LiveEntry[] | null {
   return above
 }
 
+type EntriesAbove = { live: LiveEntry[]; count: number }
+
 /**
  * As liveEntriesAbove, and counting the entries of overlays that unmounted
- * open, which go in the same step and are not pushed again. A closing overlay
- * that waited for another's step back finds them above it: by then they are
- * no longer live, and a step that left them there would land on one and close
- * the open overlays over it.
+ * open or are waiting to step back, which go in the same step and are not
+ * pushed again. A closing overlay that waited for another's step back finds
+ * them above it: by then they are no longer live, and a step that left them
+ * there would land on one and close the open overlays over it.
  */
-function entriesAbove(depth: number): { live: LiveEntry[]; count: number } {
+function entriesAbove(depth: number): EntriesAbove | null {
   const byDepth = new Map(
     [...liveEntries.values()].map((live) => [live.depth, live]),
   )
@@ -186,9 +196,14 @@ function entriesAbove(depth: number): { live: LiveEntry[]; count: number } {
   for (let at = depth + 1; at <= top; at++) {
     const entry = byDepth.get(at)
     if (entry) live.push(entry)
-    else if (!unmountedEntries.has(at)) return { live: [], count: 0 }
+    else if (!unmountedEntries.has(at) && !waitingSteps.has(at)) return null
   }
-  for (let at = depth + 1; at <= top; at++) unmountedEntries.delete(at)
+  for (let at = depth + 1; at <= top; at++) {
+    unmountedEntries.delete(at)
+    const waiting = waitingSteps.get(at)
+    if (waiting) waitingPushes.delete(waiting)
+    waitingSteps.delete(at)
+  }
   return { live, count: Math.max(0, top - depth) }
 }
 

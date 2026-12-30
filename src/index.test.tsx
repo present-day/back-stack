@@ -750,6 +750,23 @@ describe('useBackClose and the page under the sheet', () => {
     expect(window.location.pathname).toBe('/venue')
   })
 
+  it.each(['123', '132', '213', '231', '312', '321'])(
+    'leaves no entry when three stacked sheets close in the order %s before a step back lands',
+    async (order) => {
+      window.history.replaceState(null, '', '/home')
+      window.history.pushState(null, '', '/venue')
+      render(<ThreeSheets />)
+      await settle()
+      for (const name of order)
+        fireEvent.click(screen.getByText(`close ${name}`))
+      await settle()
+      await settle()
+
+      expect(window.history.state?.__sheetBackClose).toBeUndefined()
+      expect(window.location.pathname).toBe('/venue')
+    },
+  )
+
   it('asks for one step back at a time when stacked sheets close a task apart', async () => {
     window.history.replaceState(null, '', '/venue')
     render(<Harness />)
@@ -767,6 +784,19 @@ describe('useBackClose and the page under the sheet', () => {
     await settle()
     expect(window.history.state?.__sheetBackClose).toBeUndefined()
     expect(window.location.pathname).toBe('/venue')
+  })
+
+  it('does not undo a navigation that copied our state while a closed sheet waits to step back', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    fireEvent.click(screen.getByText('open inner'))
+    fireEvent.click(screen.getByText('close inner'))
+    fireEvent.click(screen.getByText('close outer'))
+    window.history.pushState(window.history.state, '', '/venue?tab=photos')
+    await act(() => new Promise((r) => setTimeout(r, 1100)))
+
+    expect(window.location.search).toBe('?tab=photos')
   })
 
   it.each(['/other', '/venue?tab=photos'])(
