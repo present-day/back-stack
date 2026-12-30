@@ -214,7 +214,13 @@ function installNavigation() {
     go.call(history, delta)
   }
   Object.assign(window, { navigation })
+  // A browser moves currentEntry before popstate, so go ahead of the package.
+  const ours = (window as unknown as Record<symbol, EventListener>)[
+    Symbol.for('present-day.back-stack')
+  ] as EventListener
+  window.removeEventListener('popstate', ours, true)
   window.addEventListener('popstate', onPop, true)
+  window.addEventListener('popstate', ours, true)
   uninstallNavigation = () => {
     window.removeEventListener('popstate', onPop, true)
     for (const name of ['pushState', 'replaceState', 'back', 'go'])
@@ -750,6 +756,105 @@ describe('useBackClose and the page under the sheet', () => {
     expect(window.location.pathname).toBe('/venue')
   })
 
+  it.each(['123', '132', '213', '231', '312', '321'])(
+    'leaves no entry when three stacked sheets close in the order %s before a step back lands',
+    async (order) => {
+      window.history.replaceState(null, '', '/home')
+      window.history.pushState(null, '', '/venue')
+      render(<ThreeSheets />)
+      await settle()
+      for (const name of order)
+        fireEvent.click(screen.getByText(`close ${name}`))
+      await settle()
+      await settle()
+
+      expect(window.history.state?.__sheetBackClose).toBeUndefined()
+      expect(window.location.pathname).toBe('/venue')
+    },
+  )
+
+  it('asks for one step back at a time when stacked sheets close a task apart', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    fireEvent.click(screen.getByText('open inner'))
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    fireEvent.click(screen.getByText('close inner'))
+    await act(() => new Promise((r) => setTimeout(r)))
+    fireEvent.click(screen.getByText('close outer'))
+    const { length: steps } = back.mock.calls
+    back.mockRestore()
+    expect(steps).toBe(1)
+
+    window.history.back()
+    await settle()
+    expect(window.history.state?.__sheetBackClose).toBeUndefined()
+    expect(window.location.pathname).toBe('/venue')
+  })
+
+  it('does not undo a navigation that copied our state while a closed sheet waits to step back', async () => {
+    window.history.replaceState(null, '', '/venue')
+    render(<Harness />)
+    fireEvent.click(screen.getByText('open outer'))
+    fireEvent.click(screen.getByText('open inner'))
+    fireEvent.click(screen.getByText('close inner'))
+    fireEvent.click(screen.getByText('close outer'))
+    window.history.pushState(window.history.state, '', '/venue?tab=photos')
+    await act(() => new Promise((r) => setTimeout(r, 1100)))
+
+    expect(window.location.search).toBe('?tab=photos')
+  })
+
+  describe.each(['with', 'without'])('%s the Navigation API', (api) => {
+    it.each(['312', '321'])(
+      'does not undo a navigation that copied our state as the first of %s steps back',
+      async (order) => {
+        window.history.replaceState(null, '', '/venue')
+        if (api === 'with') installNavigation()
+        let pushed = false
+        const stopHearing = onHistoryStep(() => {
+          if (pushed) return
+          pushed = true
+          window.history.pushState(
+            window.history.state,
+            '',
+            '/venue?tab=photos',
+          )
+        })
+        try {
+          render(<ThreeSheets />)
+          await settle()
+          for (const name of order)
+            fireEvent.click(screen.getByText(`close ${name}`))
+          await settle()
+          await settle()
+          expect(pushed).toBe(true)
+          expect(window.location.search).toBe('?tab=photos')
+        } finally {
+          stopHearing()
+          uninstallNavigation()
+        }
+      },
+    )
+  })
+
+  it.each(['/other', '/venue?tab=photos'])(
+    'does not undo a navigation to %s made while a closed sheet waits to step back',
+    async (to) => {
+      window.history.replaceState(null, '', '/venue')
+      render(<Harness />)
+      fireEvent.click(screen.getByText('open outer'))
+      fireEvent.click(screen.getByText('open inner'))
+      fireEvent.click(screen.getByText('close inner'))
+      fireEvent.click(screen.getByText('close outer'))
+      window.history.pushState(null, '', to)
+      // Past the wait for a step back that never lands.
+      await act(() => new Promise((r) => setTimeout(r, 1100)))
+
+      expect(window.location.pathname + window.location.search).toBe(to)
+    },
+  )
+
   it('leaves a newer sheet open when the entry of one that unmounted was replaced before its step back', async () => {
     window.history.replaceState(null, '', '/venue')
     const first = render(<OptionalSheet />)
@@ -978,6 +1083,28 @@ describe('useBackClose and the page under the sheet', () => {
     vi.resetModules()
     await import('./index')
   }
+
+  it.each(['123', '132', '213', '231', '312', '321'])(
+    'leaves no entry when three sheets opened before a hot reload close in the order %s',
+    async (order) => {
+      window.history.replaceState(null, '', '/venue')
+      installNavigation()
+      try {
+        render(<ThreeSheets />)
+        await settle()
+        vi.resetModules()
+        await import('./index')
+        for (const name of order)
+          fireEvent.click(screen.getByText(`close ${name}`))
+        await settle()
+        await settle()
+        expect(window.history.state?.__sheetBackClose).toBeUndefined()
+        expect(window.location.pathname).toBe('/venue')
+      } finally {
+        uninstallNavigation()
+      }
+    },
+  )
 
   it('after a reload with a sheet open, one back leaves the page', async () => {
     await reloadOnLeftEntries(1)

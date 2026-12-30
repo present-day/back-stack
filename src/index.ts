@@ -53,6 +53,8 @@ type LiveEntry = {
   giveUp: () => void
 }
 
+type LastEntry = { href: string; depth: number; key: string | undefined }
+
 type Shared = {
   listeners: Set<PopListener>
   stopped: WeakSet<Event>
@@ -66,6 +68,10 @@ type Shared = {
   stepListeners: Set<PopListener>
   /** The entry of each open overlay, by the ref that says it is pushed. */
   liveEntries: Map<MutableRefObject<boolean>, LiveEntry>
+  /** Closed overlays waiting to step back off their entries, by depth. */
+  waitingSteps: Map<number, () => void>
+  /** The entry the last step landed on, or an overlay last pushed. */
+  lastEntry: LastEntry
 }
 const SHARED_KEY = Symbol.for('present-day.back-stack.listeners')
 
@@ -85,6 +91,8 @@ const createShared = (): Shared => ({
   waitingPushes: new Set(),
   stepListeners: new Set(),
   liveEntries: new Map(),
+  waitingSteps: new Map(),
+  lastEntry: { href: '', depth: 0, key: undefined },
 })
 const holder =
   typeof window === 'undefined'
@@ -104,6 +112,7 @@ const {
   waitingPushes,
   stepListeners,
   liveEntries,
+  waitingSteps,
 } = shared
 
 /** Keeps the step from the listeners after this one, the app's included. */
@@ -127,23 +136,34 @@ function pushWhenPopsLand(push: () => void): () => void {
   return () => waitingPushes.delete(push)
 }
 
-/** Whether this task has asked for a step back. */
-let steppedThisTask = false
-
 /**
  * Steps back off a closing overlay's entry, and off those of the open overlays
- * above it, which push theirs again. At once, unless another overlay stepped
- * back in this task: WebKit runs two `history.back()` calls made in one task
- * as a single step, which would leave an entry behind.
+ * above it, which push theirs again. At once, unless a step back is still in
+ * flight: WebKit drops one that has not started when another is asked for,
+ * which would leave an entry behind. A step that had to wait is not taken if
+ * the app has navigated since, as it would undo that.
  */
-function giveUpEntry(depth: number) {
-  const step = () => {
-    const above = entriesAbove(depth)
+function giveUpEntry(depth: number, entry: PushedEntry | null) {
+  const step = (above: EntriesAbove) => {
     popOwnEntry(depth + above.count, above.count + 1)
     for (const live of above.live) live.giveUp()
   }
-  if (steppedThisTask) waitingPushes.add(step)
-  else step()
+  if (pendingOwnPops.size === 0) {
+    step(entriesAbove(depth) ?? { live: [], count: 0 })
+    return
+  }
+  const wait = () => {
+    waitingSteps.delete(depth)
+    if (!entry || entry.pathname !== window.location.pathname) return
+    if (hasNavigated()) return
+    const above = entriesAbove(depth)
+    if (!above) return
+    if (above.count > 0 || isMarked(entry) || isRewrittenInPlace(entry)) {
+      step(above)
+    }
+  }
+  waitingSteps.set(depth, wait)
+  waitingPushes.add(wait)
 }
 
 /**
@@ -165,14 +185,16 @@ function liveEntriesAbove(depth: number): LiveEntry[] | null {
   return above
 }
 
+type EntriesAbove = { live: LiveEntry[]; count: number }
+
 /**
  * As liveEntriesAbove, and counting the entries of overlays that unmounted
- * open, which go in the same step and are not pushed again. A closing overlay
- * that waited for another's step back finds them above it: by then they are
- * no longer live, and a step that left them there would land on one and close
- * the open overlays over it.
+ * open or are waiting to step back, which go in the same step and are not
+ * pushed again. A closing overlay that waited for another's step back finds
+ * them above it: by then they are no longer live, and a step that left them
+ * there would land on one and close the open overlays over it.
  */
-function entriesAbove(depth: number): { live: LiveEntry[]; count: number } {
+function entriesAbove(depth: number): EntriesAbove | null {
   const byDepth = new Map(
     [...liveEntries.values()].map((live) => [live.depth, live]),
   )
@@ -181,9 +203,14 @@ function entriesAbove(depth: number): { live: LiveEntry[]; count: number } {
   for (let at = depth + 1; at <= top; at++) {
     const entry = byDepth.get(at)
     if (entry) live.push(entry)
-    else if (!unmountedEntries.has(at)) return { live: [], count: 0 }
+    else if (!unmountedEntries.has(at) && !waitingSteps.has(at)) return null
   }
-  for (let at = depth + 1; at <= top; at++) unmountedEntries.delete(at)
+  for (let at = depth + 1; at <= top; at++) {
+    unmountedEntries.delete(at)
+    const waiting = waitingSteps.get(at)
+    if (waiting) waitingPushes.delete(waiting)
+    waitingSteps.delete(at)
+  }
   return { live, count: Math.max(0, top - depth) }
 }
 
@@ -300,7 +327,7 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
         '',
         href,
       )
-      lastEntry = { href, depth: landing }
+      shared.lastEntry = { href, depth: landing, key: currentKey() }
     }
     if (window.location.href === href) stop(event)
   }
@@ -316,10 +343,6 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
   }
   pendingOwnPops.add(release)
   listeners.add(onPop)
-  steppedThisTask = true
-  queueMicrotask(() => {
-    steppedThisTask = false
-  })
   if (count === 1) window.history.back()
   else window.history.go(-count)
 }
@@ -414,7 +437,7 @@ function pushSentinel(depth: number): PushedEntry {
     '',
     window.location.href,
   )
-  lastEntry = { href: window.location.href, depth }
+  shared.lastEntry = { href: window.location.href, depth, key: currentKey() }
   return {
     id,
     pathname: window.location.pathname,
@@ -422,7 +445,6 @@ function pushSentinel(depth: number): PushedEntry {
   }
 }
 
-let lastEntry = { href: '', depth: 0 }
 let skipFromHref: string | null = null
 
 /**
@@ -455,8 +477,8 @@ function leave(href: string) {
 function skipStrayEntry(event: PopStateEvent) {
   const href = window.location.href
   const depth = backStackDepth(event.state)
-  const from = lastEntry
-  lastEntry = { href, depth }
+  const from = shared.lastEntry
+  shared.lastEntry = { href, depth, key: currentKey() }
 
   if (leavingHref !== null) {
     if (href === leavingHref) {
@@ -500,6 +522,21 @@ function skipStrayEntry(event: PopStateEvent) {
   else window.history.back()
 }
 
+function currentKey(): string | undefined {
+  return navigationApi()?.currentEntry?.key
+}
+
+/**
+ * Whether the app has moved the page since the last step or overlay push. Its
+ * state can't tell, as an app may copy ours. Without the Navigation API an
+ * entry rewritten to another URL counts too.
+ */
+function hasNavigated(): boolean {
+  return shared.lastEntry.key === undefined
+    ? shared.lastEntry.href !== window.location.href
+    : shared.lastEntry.key !== currentKey()
+}
+
 /** Undefined where the Navigation API is missing (jsdom, older browsers). */
 function canGoForward(): boolean | undefined {
   return (window as { navigation?: { canGoForward?: boolean } }).navigation
@@ -515,11 +552,12 @@ function installSkipStrayEntry() {
   const previous = holder[LISTENER_KEY]
   if (previous) window.removeEventListener('popstate', previous, true)
   holder[LISTENER_KEY] = onPopState as EventListener
-  lastEntry = {
+  shared.lastEntry = {
     href: window.location.href,
     depth: backStackDepth(window.history.state),
+    key: currentKey(),
   }
-  loadedOnto = lastEntry.depth > 0 ? { ...lastEntry } : null
+  loadedOnto = shared.lastEntry.depth > 0 ? { ...shared.lastEntry } : null
   leavingHref = null
   window.addEventListener('popstate', onPopState, true)
 }
@@ -616,7 +654,7 @@ export function useBackClose({
       if (suppressHistoryBackRef?.current) {
         suppressHistoryBackRef.current = false
       } else {
-        giveUpEntry(depthRef.current)
+        giveUpEntry(depthRef.current, entryRef.current)
       }
     }
 
