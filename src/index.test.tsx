@@ -214,7 +214,13 @@ function installNavigation() {
     go.call(history, delta)
   }
   Object.assign(window, { navigation })
+  // A browser moves currentEntry before popstate, so go ahead of the package.
+  const ours = (window as unknown as Record<symbol, EventListener>)[
+    Symbol.for('present-day.back-stack')
+  ] as EventListener
+  window.removeEventListener('popstate', ours, true)
   window.addEventListener('popstate', onPop, true)
+  window.addEventListener('popstate', ours, true)
   uninstallNavigation = () => {
     window.removeEventListener('popstate', onPop, true)
     for (const name of ['pushState', 'replaceState', 'back', 'go'])
@@ -797,6 +803,39 @@ describe('useBackClose and the page under the sheet', () => {
     await act(() => new Promise((r) => setTimeout(r, 1100)))
 
     expect(window.location.search).toBe('?tab=photos')
+  })
+
+  describe.each(['with', 'without'])('%s the Navigation API', (api) => {
+    it.each(['312', '321'])(
+      'does not undo a navigation that copied our state as the first of %s steps back',
+      async (order) => {
+        window.history.replaceState(null, '', '/venue')
+        if (api === 'with') installNavigation()
+        let pushed = false
+        const stopHearing = onHistoryStep(() => {
+          if (pushed) return
+          pushed = true
+          window.history.pushState(
+            window.history.state,
+            '',
+            '/venue?tab=photos',
+          )
+        })
+        try {
+          render(<ThreeSheets />)
+          await settle()
+          for (const name of order)
+            fireEvent.click(screen.getByText(`close ${name}`))
+          await settle()
+          await settle()
+          expect(pushed).toBe(true)
+          expect(window.location.search).toBe('?tab=photos')
+        } finally {
+          stopHearing()
+          uninstallNavigation()
+        }
+      },
+    )
   })
 
   it.each(['/other', '/venue?tab=photos'])(

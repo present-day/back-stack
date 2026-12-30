@@ -149,6 +149,7 @@ function giveUpEntry(depth: number, entry: PushedEntry | null) {
   const wait = () => {
     waitingSteps.delete(depth)
     if (!entry || entry.pathname !== window.location.pathname) return
+    if (hasNavigated()) return
     const above = entriesAbove(depth)
     if (!above) return
     if (above.count > 0 || isMarked(entry) || isRewrittenInPlace(entry)) {
@@ -320,7 +321,7 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
         '',
         href,
       )
-      lastEntry = { href, depth: landing }
+      lastEntry = { href, depth: landing, key: currentKey() }
     }
     if (window.location.href === href) stop(event)
   }
@@ -430,7 +431,7 @@ function pushSentinel(depth: number): PushedEntry {
     '',
     window.location.href,
   )
-  lastEntry = { href: window.location.href, depth }
+  lastEntry = { href: window.location.href, depth, key: currentKey() }
   return {
     id,
     pathname: window.location.pathname,
@@ -438,7 +439,10 @@ function pushSentinel(depth: number): PushedEntry {
   }
 }
 
-let lastEntry = { href: '', depth: 0 }
+type LastEntry = { href: string; depth: number; key: string | undefined }
+
+/** The entry the last step landed on, or an overlay last pushed. */
+let lastEntry: LastEntry = { href: '', depth: 0, key: undefined }
 let skipFromHref: string | null = null
 
 /**
@@ -472,7 +476,7 @@ function skipStrayEntry(event: PopStateEvent) {
   const href = window.location.href
   const depth = backStackDepth(event.state)
   const from = lastEntry
-  lastEntry = { href, depth }
+  lastEntry = { href, depth, key: currentKey() }
 
   if (leavingHref !== null) {
     if (href === leavingHref) {
@@ -516,6 +520,21 @@ function skipStrayEntry(event: PopStateEvent) {
   else window.history.back()
 }
 
+function currentKey(): string | undefined {
+  return navigationApi()?.currentEntry?.key
+}
+
+/**
+ * Whether the app has moved the page since the last step or overlay push. Its
+ * state can't tell, as an app may copy ours. Without the Navigation API an
+ * entry rewritten to another URL counts too.
+ */
+function hasNavigated(): boolean {
+  return lastEntry.key === undefined
+    ? lastEntry.href !== window.location.href
+    : lastEntry.key !== currentKey()
+}
+
 /** Undefined where the Navigation API is missing (jsdom, older browsers). */
 function canGoForward(): boolean | undefined {
   return (window as { navigation?: { canGoForward?: boolean } }).navigation
@@ -534,6 +553,7 @@ function installSkipStrayEntry() {
   lastEntry = {
     href: window.location.href,
     depth: backStackDepth(window.history.state),
+    key: currentKey(),
   }
   loadedOnto = lastEntry.depth > 0 ? { ...lastEntry } : null
   leavingHref = null
