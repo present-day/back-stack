@@ -127,23 +127,28 @@ function pushWhenPopsLand(push: () => void): () => void {
   return () => waitingPushes.delete(push)
 }
 
-/** Whether this task has asked for a step back. */
-let steppedThisTask = false
-
 /**
  * Steps back off a closing overlay's entry, and off those of the open overlays
- * above it, which push theirs again. At once, unless another overlay stepped
- * back in this task: WebKit runs two `history.back()` calls made in one task
- * as a single step, which would leave an entry behind.
+ * above it, which push theirs again. At once, unless a step back is still in
+ * flight: WebKit drops one that has not started when another is asked for,
+ * which would leave an entry behind. A step that had to wait is not taken if
+ * the app has navigated since, as it would undo that.
  */
-function giveUpEntry(depth: number) {
+function giveUpEntry(depth: number, entry: PushedEntry | null) {
   const step = () => {
     const above = entriesAbove(depth)
     popOwnEntry(depth + above.count, above.count + 1)
     for (const live of above.live) live.giveUp()
   }
-  if (steppedThisTask) waitingPushes.add(step)
-  else step()
+  if (pendingOwnPops.size === 0) {
+    step()
+    return
+  }
+  waitingPushes.add(() => {
+    if (!entry || entry.pathname !== window.location.pathname) return
+    const onEntry = backStackDepth(window.history.state) >= depth
+    if (onEntry || isRewrittenInPlace(entry)) step()
+  })
 }
 
 /**
@@ -316,10 +321,6 @@ function popOwnEntry(depth: number, count = 1, rewritten = false) {
   }
   pendingOwnPops.add(release)
   listeners.add(onPop)
-  steppedThisTask = true
-  queueMicrotask(() => {
-    steppedThisTask = false
-  })
   if (count === 1) window.history.back()
   else window.history.go(-count)
 }
@@ -616,7 +617,7 @@ export function useBackClose({
       if (suppressHistoryBackRef?.current) {
         suppressHistoryBackRef.current = false
       } else {
-        giveUpEntry(depthRef.current)
+        giveUpEntry(depthRef.current, entryRef.current)
       }
     }
 

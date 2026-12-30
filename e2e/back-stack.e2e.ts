@@ -269,6 +269,30 @@ test('a sheet opened and closed in quick succession leaves no entries', async ({
   await expect(heading(page)).toHaveText('Start')
 })
 
+test('stacked sheets closed one task apart leave no entries', async ({
+  page,
+}) => {
+  await openHome(page)
+  await press(page, 'Open sort too')
+  await expect.poll(() => depth(page)).toBe(1)
+  await press(page, 'Open sheet')
+  await expect.poll(() => depth(page)).toBe(2)
+  await page.evaluate(async () => {
+    const click = (name: string) =>
+      [...document.querySelectorAll('button')]
+        .find((button) => button.textContent === name)
+        ?.click()
+    click('Close the sheet under')
+    // Queued before React steps back, so it runs before WebKit starts the step.
+    await new Promise((resolve) => setTimeout(resolve))
+    click('Close Sort')
+  })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect.poll(() => depth(page)).toBe(0)
+  await page.goBack()
+  await expect(heading(page)).toHaveText('Start')
+})
+
 test('a panel that mounts as another unmounts stays open and leaves no entry behind', async ({
   page,
 }) => {
